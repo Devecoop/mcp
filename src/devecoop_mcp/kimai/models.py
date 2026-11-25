@@ -186,3 +186,30 @@ class KimaiTimesheetLogResponse(BaseModel):
         description="Entries after the failed entry that were not attempted."
     )
     error: str | None = Field(default=None, description="Failure explanation, when applicable.")
+
+
+class KimaiTimesheetEditSnapshot(BaseModel):
+    """A normalized view of one timesheet entry before or after an update."""
+
+    begin: str = Field(description="Local begin datetime in YYYY-MM-DDTHH:MM:SS format.")
+    end: str = Field(description="Local end datetime in YYYY-MM-DDTHH:MM:SS format.")
+    duration_minutes: int = Field(description="Duration in minutes.")
+    project_id: int = Field(description="Kimai project ID.")
+    project_name: str = Field(description="Kimai project name.")
+    activity_id: int = Field(description="Kimai activity ID.")
+    activity_name: str = Field(description="Kimai activity name.")
+    description: str | None = Field(default=None, description="Timesheet description.")
+
+
+class KimaiTimesheetUpdatePreviewResponse(BaseModel):
+    """Result of a ``kimai_preview_timesheet_update`` call. No writes were made."""
+
+    entry_id: int = Field(description="Kimai internal timesheet ID.")
+    user: KimaiUserSummary = Field(description="Configured target user.")
+    before: KimaiTimesheetEditSnapshot = Field(description="Current entry state.")
+    after: KimaiTimesheetEditSnapshot = Field(description="Proposed entry state.")
+    summary: str = Field(description="Human-readable before/after confirmation message.")
+    confirmation_token: str = Field(
+        description="Signed token required by kimai_log_timesheet_update."
+    )
+    expires_at: str = Field(description="Token expiry as an ISO 8601 UTC timestamp.")

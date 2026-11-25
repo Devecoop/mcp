@@ -352,3 +352,58 @@ def test_create_timesheet_posts_json_with_full_flag() -> None:
     assert url.path == "/api/timesheets"
     assert urllib.parse.parse_qs(url.query) == {"full": ["true"]}
     assert json.loads(request.data or b"{}") == request_payload
+
+
+def test_get_timesheet_requests_entry_by_id() -> None:
+    requests: list[urllib.request.Request] = []
+    entry_payload = {
+        "id": 28183,
+        "begin": "2026-11-19T09:00:00-0300",
+        "end": "2026-11-19T10:00:00-0300",
+        "duration": 3600,
+        "description": "Prueba MCP",
+        "user": 7,
+        "project": 3,
+        "activity": 5,
+    }
+
+    def fake_transport(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        requests.append(request)
+        return 200, json.dumps(entry_payload).encode("utf-8")
+
+    result = KimaiClient(_make_config(), transport=fake_transport).get_timesheet(28183)
+
+    assert result == entry_payload
+    request = requests[0]
+    assert request.method == "GET"
+    url = urllib.parse.urlsplit(request.full_url)
+    assert url.path == "/api/timesheets/28183"
+    assert url.query == ""
+    assert request.data is None
+
+
+def test_update_timesheet_patches_json_body() -> None:
+    requests: list[urllib.request.Request] = []
+    updated_payload = {
+        "id": 28183,
+        "begin": "2026-11-19T09:00:00-0300",
+        "end": "2026-11-19T13:00:00-0300",
+        "duration": 14400,
+    }
+
+    def fake_transport(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        requests.append(request)
+        return 200, json.dumps(updated_payload).encode("utf-8")
+
+    client = KimaiClient(_make_config(), transport=fake_transport)
+    request_payload = {"end": "2026-11-19T13:00:00"}
+
+    updated = client.update_timesheet(28183, request_payload)
+
+    assert updated == updated_payload
+    request = requests[0]
+    assert request.method == "PATCH"
+    url = urllib.parse.urlsplit(request.full_url)
+    assert url.path == "/api/timesheets/28183"
+    assert url.query == ""
+    assert json.loads(request.data or b"{}") == request_payload

@@ -10,8 +10,10 @@ from devecoop_mcp.kimai.models import (
     KimaiPendingEntry,
     KimaiPreviewEntry,
     KimaiTimesheetDraft,
+    KimaiTimesheetEditSnapshot,
     KimaiTimesheetLogResponse,
     KimaiTimesheetPreviewResponse,
+    KimaiTimesheetUpdatePreviewResponse,
     KimaiWrittenEntry,
     kimai_user_summary,
 )
@@ -87,10 +89,14 @@ def _find_existing_duplicate(
     project_id: int,
     activity_id: int,
     description: str | None,
+    *,
+    exclude_entry_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Return an exact existing match for the requested entry, if any."""
     normalized_description = _normalize_description(description)
     for entry in existing_entries:
+        if exclude_entry_id is not None and int(entry.get("id", -1)) == exclude_entry_id:
+            continue
         entry_project = entry.get("project")
         entry_activity = entry.get("activity")
         if not isinstance(entry_project, dict) or not isinstance(entry_activity, dict):
@@ -142,6 +148,28 @@ def _build_summary(
             f"({entry['begin'][11:16]}–{entry['end'][11:16]})"  # noqa: RUF001
         )
     lines.append(f"Total: {_format_hours(total_minutes)}")
+    return "\n".join(lines)
+
+
+def _build_update_summary(
+    entry_id: int,
+    user: dict[str, Any],
+    before: KimaiTimesheetEditSnapshot,
+    after: KimaiTimesheetEditSnapshot,
+) -> str:
+    """Build the human-readable before/after confirmation message for an update."""
+    username = str(user.get("username") or user.get("alias") or user.get("id"))
+    lines = [f"Voy a editar la carga #{entry_id}:", f"Usuario: {username}"]
+    for label, snapshot in (("Antes", before), ("Después", after)):
+        lines.append(f"{label}:")
+        lines.append(f"- Proyecto: {snapshot.project_name}")
+        lines.append(f"- Actividad: {snapshot.activity_name}")
+        lines.append(
+            f"- {snapshot.begin[:10]}: {_format_hours(snapshot.duration_minutes)} "
+            f"({snapshot.begin[11:16]}–{snapshot.end[11:16]})"  # noqa: RUF001
+        )
+        if snapshot.description is not None:
+            lines.append(f"- Descripción: {snapshot.description}")
     return "\n".join(lines)
 
 
@@ -501,3 +529,258 @@ def log_timesheets(
         pending=pending,
         error=error_message,
     )
+
+
+def preview_timesheet_update(
+    client: KimaiClient,
+    config: KimaiConfig,
+    entry_id: int,
+    date: str | None = None,
+    begin: str | None = None,
+    end: str | None = None,
+    duration_minutes: int | None = None,
+    project: str | None = None,
+    activity: str | None = None,
+    description: str | None = None,
+) -> KimaiTimesheetUpdatePreviewResponse:
+    """Validate an update and return before/after snapshots with a signed token."""
+    if end is not None and duration_minutes is not None:
+        raise ValueError("Provide either end or duration_minutes, not both")
+    requested_date = _parse_date(date) if date is not None else None
+    requested_begin_time = _parse_time(begin, "begin") if begin is not None else None
+    requested_end_time = _parse_time(end, "end") if end is not None else None
+    if duration_minutes is not None and not 1 <= duration_minutes <= 1440:
+        raise ValueError("duration_minutes must be between 1 and 1440")
+
+    user = client.resolve_user(config.default_user)
+    user_id = int(user["id"])
+    entry = client.get_timesheet(entry_id)
+    if int(entry["user"]) != user_id:
+        raise ValueError("Only timesheets of the configured KIMAI_DEFAULT_USER can be edited.")
+    if entry.get("end") is None:
+        raise ValueError("Cannot edit a running timesheet; stop it in Kimai first.")
+
+    current_begin_local = str(entry["begin"])[:19]
+    current_end_local = str(entry["end"])[:19]
+    current_begin = datetime.fromisoformat(current_begin_local)
+    current_end = datetime.fromisoformat(current_end_local)
+    current_duration_minutes = int((current_end - current_begin).total_seconds() // 60)
+
+    current_project_id = int(entry["project"])
+    current_project = client.get_project(current_project_id)
+    current_project_name = str(current_project["name"])
+    current_activity_id = int(entry["activity"])
+    current_activity = client.get_activity(current_activity_id)
+    current_activity_name = str(current_activity["name"])
+    current_description = _normalize_description(entry.get("description"))
+
+    new_date = requested_date if requested_date is not None else current_begin.date()
+    new_begin_time = (
+        requested_begin_time if requested_begin_time is not None else current_begin.time()
+    )
+    new_begin = datetime.combine(new_date, new_begin_time)
+    if requested_end_time is not None:
+        new_end = datetime.combine(new_date, requested_end_time)
+        if new_end <= new_begin:
+            raise ValueError("end must be after begin on the same date")
+    elif duration_minutes is not None:
+        new_end = new_begin + timedelta(minutes=duration_minutes)
+        if new_end.date() != new_date:
+            raise ValueError("duration_minutes must not cross midnight")
+    elif requested_begin_time is not None or requested_date is not None:
+        new_end = new_begin + timedelta(minutes=current_duration_minutes)
+    else:
+        new_end = current_end
+
+    new_duration_minutes = int((new_end - new_begin).total_seconds() // 60)
+    new_begin_local = _local_datetime_string(new_begin)
+    new_end_local = _local_datetime_string(new_end)
+
+    if project is not None:
+        new_project = client.resolve_project(project)
+        new_project_id = int(new_project["id"])
+        new_project_name = str(new_project["name"])
+    else:
+        new_project = current_project
+        new_project_id = current_project_id
+        new_project_name = current_project_name
+
+    if activity is not None:
+        new_activity = client.resolve_activity(activity)
+        new_activity_id = int(new_activity["id"])
+        new_activity_name = str(new_activity["name"])
+    else:
+        new_activity = current_activity
+        new_activity_id = current_activity_id
+        new_activity_name = current_activity_name
+    _validate_activity_project(new_project, new_activity)
+
+    if description is None:
+        new_description = current_description
+    else:
+        new_description = _normalize_description(description)
+
+    if (
+        new_begin_local == current_begin_local
+        and new_end_local == current_end_local
+        and new_project_id == current_project_id
+        and new_activity_id == current_activity_id
+        and new_description == current_description
+    ):
+        raise ValueError("The update does not change the entry")
+
+    new_begin_date = new_begin.date()
+    existing_entries = _load_existing(client, user_id, new_begin_date, new_begin_date)
+    duplicate = _find_existing_duplicate(
+        existing_entries,
+        new_begin_local,
+        new_end_local,
+        new_project_id,
+        new_activity_id,
+        new_description,
+        exclude_entry_id=entry_id,
+    )
+    if duplicate is not None:
+        raise ValueError(_duplicate_message(duplicate, new_begin_local, new_end_local))
+
+    before = KimaiTimesheetEditSnapshot(
+        begin=current_begin_local,
+        end=current_end_local,
+        duration_minutes=current_duration_minutes,
+        project_id=current_project_id,
+        project_name=current_project_name,
+        activity_id=current_activity_id,
+        activity_name=current_activity_name,
+        description=current_description,
+    )
+    after = KimaiTimesheetEditSnapshot(
+        begin=new_begin_local,
+        end=new_end_local,
+        duration_minutes=new_duration_minutes,
+        project_id=new_project_id,
+        project_name=new_project_name,
+        activity_id=new_activity_id,
+        activity_name=new_activity_name,
+        description=new_description,
+    )
+
+    token = create_token(
+        {
+            "kind": "update",
+            "user_id": user_id,
+            "entry_id": entry_id,
+            "project_name": new_project_name,
+            "activity_name": new_activity_name,
+            "expected": {
+                "begin": current_begin_local,
+                "end": current_end_local,
+                "project_id": current_project_id,
+                "activity_id": current_activity_id,
+                "description": current_description,
+            },
+            "changes": {
+                "begin": new_begin_local,
+                "end": new_end_local,
+                "project_id": new_project_id,
+                "activity_id": new_activity_id,
+                "description": new_description,
+            },
+        },
+        ttl_seconds=PREVIEW_TTL_SECONDS,
+    )
+    token_payload = read_token(token)
+
+    return KimaiTimesheetUpdatePreviewResponse(
+        entry_id=entry_id,
+        user=kimai_user_summary(user),
+        before=before,
+        after=after,
+        summary=_build_update_summary(entry_id, user, before, after),
+        confirmation_token=token,
+        expires_at=datetime.fromtimestamp(int(token_payload["exp"]), tz=UTC).isoformat(),
+    )
+
+
+def log_timesheet_update(
+    client: KimaiClient,
+    config: KimaiConfig,
+    confirmation_token: str,
+) -> KimaiWrittenEntry:
+    """Apply the update authorized by a confirmed preview token."""
+    payload = read_token(confirmation_token)
+    if payload.get("kind") != "update" or payload.get("v") != 1:
+        raise ValueError("Unsupported preview token. Run the preview again.")
+
+    user = client.resolve_user(config.default_user)
+    user_id = int(user["id"])
+    if payload.get("user_id") != user_id:
+        raise ValueError("The preview was created for a different user. Run the preview again.")
+
+    entry_id = int(payload["entry_id"])
+    project_name = str(payload["project_name"])
+    activity_name = str(payload["activity_name"])
+    raw_expected = payload.get("expected")
+    raw_changes = payload.get("changes")
+    if not isinstance(raw_expected, dict) or not isinstance(raw_changes, dict):
+        raise ValueError("Invalid preview token. Run the preview again.")
+    expected: dict[str, Any] = raw_expected
+    changes: dict[str, Any] = raw_changes
+
+    entry = client.get_timesheet(entry_id)
+    if int(entry["user"]) != user_id:
+        raise ValueError("Only timesheets of the configured KIMAI_DEFAULT_USER can be edited.")
+
+    current_begin_local = str(entry["begin"])[:19]
+    current_end_value = entry.get("end")
+    current_end_local = str(current_end_value)[:19] if current_end_value is not None else None
+    current_project_id = int(entry["project"])
+    current_activity_id = int(entry["activity"])
+    current_description = _normalize_description(entry.get("description"))
+    if (
+        current_begin_local != expected.get("begin")
+        or current_end_local != expected.get("end")
+        or current_project_id != expected.get("project_id")
+        or current_activity_id != expected.get("activity_id")
+        or current_description != expected.get("description")
+    ):
+        raise ValueError("The entry changed since the preview. Run the preview again.")
+
+    new_begin_local = str(changes["begin"])
+    new_end_local = str(changes["end"])
+    new_project_id = int(changes["project_id"])
+    new_activity_id = int(changes["activity_id"])
+    raw_new_description = changes.get("description")
+    if raw_new_description is not None and not isinstance(raw_new_description, str):
+        raise ValueError("Invalid preview token. Run the preview again.")
+    new_description = _normalize_description(raw_new_description)
+
+    new_begin_date = date.fromisoformat(new_begin_local[:10])
+    existing_entries = _load_existing(client, user_id, new_begin_date, new_begin_date)
+    duplicate = _find_existing_duplicate(
+        existing_entries,
+        new_begin_local,
+        new_end_local,
+        new_project_id,
+        new_activity_id,
+        new_description,
+        exclude_entry_id=entry_id,
+    )
+    if duplicate is not None:
+        raise KimaiError(_duplicate_message(duplicate, new_begin_local, new_end_local))
+
+    patch_payload: dict[str, Any] = {}
+    if new_begin_local != current_begin_local:
+        patch_payload["begin"] = new_begin_local
+    if new_end_local != current_end_local:
+        patch_payload["end"] = new_end_local
+    if new_project_id != current_project_id:
+        patch_payload["project"] = new_project_id
+    if new_activity_id != current_activity_id:
+        patch_payload["activity"] = new_activity_id
+    if new_description != current_description:
+        patch_payload["description"] = new_description if new_description is not None else ""
+    if not patch_payload:
+        raise ValueError("The update does not change the entry")
+
+    updated = client.update_timesheet(entry_id, patch_payload)
+    return _written_entry(updated, project_name, activity_name, new_description)

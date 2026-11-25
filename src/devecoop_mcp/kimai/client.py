@@ -250,6 +250,17 @@ class KimaiClient:
             ),
         )
 
+    def get_timesheet(self, entry_id: int) -> dict[str, Any]:
+        """Return a single timesheet entry by numeric ID."""
+        return cast(dict[str, Any], self._request("GET", f"/timesheets/{entry_id}"))
+
+    def update_timesheet(self, entry_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        """Patch a timesheet entry and return the updated entry."""
+        return cast(
+            dict[str, Any],
+            self._request("PATCH", f"/timesheets/{entry_id}", json_body=payload),
+        )
+
     def _request(
         self,
         method: str,

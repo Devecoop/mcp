@@ -31,8 +31,11 @@ KIMAI_INSTRUCTIONS = (
     "Creating Kimai entries is a write operation. Always call kimai_preview_timesheets first, "
     "show the complete summary (user, project, activity, dates and hours) to the human, and "
     "call kimai_log_timesheets only after explicit confirmation. "
-    "Never create projects or activities. Never delete timesheets. Never write for a user "
-    "other than KIMAI_DEFAULT_USER."
+    "Updating an existing entry also requires kimai_preview_timesheet_update first, a "
+    "before/after summary shown to the human, and kimai_log_timesheet_update only after "
+    "explicit confirmation. "
+    "Only entries of KIMAI_DEFAULT_USER can be edited. Never create projects or activities. "
+    "Never delete timesheets. Never write for a user other than KIMAI_DEFAULT_USER."
 )
 
 

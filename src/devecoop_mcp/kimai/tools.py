@@ -22,10 +22,17 @@ from devecoop_mcp.kimai.models import (
     KimaiTimesheetListResponse,
     KimaiTimesheetLogResponse,
     KimaiTimesheetPreviewResponse,
+    KimaiTimesheetUpdatePreviewResponse,
     KimaiVersionSummary,
+    KimaiWrittenEntry,
     kimai_user_summary,
 )
-from devecoop_mcp.kimai.timesheets import log_timesheets, preview_timesheets
+from devecoop_mcp.kimai.timesheets import (
+    log_timesheet_update,
+    log_timesheets,
+    preview_timesheet_update,
+    preview_timesheets,
+)
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -58,6 +65,17 @@ KIMAI_PREVIEW_TIMESHEETS_DESCRIPTION = (
 KIMAI_LOG_TIMESHEETS_DESCRIPTION = (
     "Write the timesheets from a preview token. Only call after the human "
     "explicitly confirms the exact preview summary."
+)
+
+KIMAI_PREVIEW_TIMESHEET_UPDATE_DESCRIPTION = (
+    "Validate an update to one of the configured user's timesheets and return a "
+    "before/after summary plus a signed token. Omit description to keep it; pass "
+    "an empty string to clear it. Does not write."
+)
+
+KIMAI_LOG_TIMESHEET_UPDATE_DESCRIPTION = (
+    "Apply the timesheet update from a preview token. Only call after the human "
+    "explicitly confirms the before/after summary."
 )
 
 
@@ -246,5 +264,51 @@ def register_tools(mcp: MCPServer, client: KimaiClient, config: KimaiConfig) -> 
         """Write timesheets from a confirmed preview."""
         try:
             return log_timesheets(client, config, confirmation_token)
+        except (KimaiError, ValueError) as error:
+            raise ToolError(str(error)) from error
+
+    @mcp.tool(
+        annotations=TOOL_ANNOTATIONS,
+        description=KIMAI_PREVIEW_TIMESHEET_UPDATE_DESCRIPTION,
+    )
+    def kimai_preview_timesheet_update(
+        entry_id: int,
+        date: str | None = None,
+        begin: str | None = None,
+        end: str | None = None,
+        duration_minutes: int | None = None,
+        project: str | None = None,
+        activity: str | None = None,
+        description: str | None = None,
+    ) -> KimaiTimesheetUpdatePreviewResponse:
+        """Preview an update to one timesheet without writing."""
+        try:
+            return preview_timesheet_update(
+                client,
+                config,
+                entry_id,
+                date=date,
+                begin=begin,
+                end=end,
+                duration_minutes=duration_minutes,
+                project=project,
+                activity=activity,
+                description=description,
+            )
+        except (KimaiError, ValueError) as error:
+            raise ToolError(str(error)) from error
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            idempotent_hint=False,
+            open_world_hint=True,
+        ),
+        description=KIMAI_LOG_TIMESHEET_UPDATE_DESCRIPTION,
+    )
+    def kimai_log_timesheet_update(confirmation_token: str) -> KimaiWrittenEntry:
+        """Apply a confirmed timesheet update."""
+        try:
+            return log_timesheet_update(client, config, confirmation_token)
         except (KimaiError, ValueError) as error:
             raise ToolError(str(error)) from error
