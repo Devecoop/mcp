@@ -1,10 +1,11 @@
-"""Tests for the Kimai timesheet update preview and log flow."""
+"""Tests for the Kimai timesheet update confirmation request and log flow."""
 
 from __future__ import annotations
 
 import json
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -15,9 +16,15 @@ from pydantic import SecretStr
 from devecoop_mcp.config import KimaiConfig, Settings
 from devecoop_mcp.core.errors import KimaiError
 from devecoop_mcp.kimai.client import KimaiClient
-from devecoop_mcp.kimai.models import KimaiTimesheetUpdatePreviewResponse, KimaiWrittenEntry
-from devecoop_mcp.kimai.timesheets import log_timesheet_update, preview_timesheet_update
-from devecoop_mcp.kimai.tokens import create_token, read_token
+from devecoop_mcp.kimai.confirmations import _confirmations, create_confirmation
+from devecoop_mcp.kimai.models import (
+    KimaiTimesheetUpdateConfirmationResponse,
+    KimaiWrittenEntry,
+)
+from devecoop_mcp.kimai.timesheets import (
+    log_timesheet_update,
+    request_timesheet_update_confirmation,
+)
 from devecoop_mcp.server import create_server
 
 ENTRY_ID = 28183
@@ -41,6 +48,27 @@ PROJECT = {"id": 3, "name": "Deve_General", "customer": 1, "parentTitle": "Devec
 ACTIVITY = {"id": 5, "name": "Testing", "project": 3, "parentTitle": "Deve_General"}
 OTHER_PROJECT = {"id": 8, "name": "Deve_Clientes", "customer": 2, "parentTitle": "Devecoop"}
 OTHER_ACTIVITY = {"id": 2, "name": "Soporte", "project": 8, "parentTitle": "Deve_Clientes"}
+
+
+@pytest.fixture(autouse=True)
+def _clear_confirmations() -> Iterator[None]:
+    """Isolate the in-memory confirmation store per test."""
+    _confirmations.clear()
+    yield
+    _confirmations.clear()
+
+
+def _update_payload(user_id: int = 7) -> dict[str, Any]:
+    return {
+        "kind": "update",
+        "v": 1,
+        "user_id": user_id,
+        "entry_id": ENTRY_ID,
+        "project_name": "Deve_General",
+        "activity_name": "Testing",
+        "expected": {},
+        "changes": {},
+    }
 
 
 def _entry(
@@ -213,21 +241,23 @@ def _make_settings() -> Settings:
     )
 
 
-def _preview(
+def _request_confirmation(
     fake: FakeKimaiUpdate,
     **overrides: Any,
-) -> KimaiTimesheetUpdatePreviewResponse:
+) -> KimaiTimesheetUpdateConfirmationResponse:
     config = _make_config()
     arguments: dict[str, Any] = {"entry_id": ENTRY_ID, **overrides}
-    return preview_timesheet_update(KimaiClient(config, transport=fake), config, **arguments)
+    return request_timesheet_update_confirmation(
+        KimaiClient(config, transport=fake), config, **arguments
+    )
 
 
-def _log(fake: FakeKimaiUpdate, confirmation_token: str) -> KimaiWrittenEntry:
+def _log(fake: FakeKimaiUpdate, confirmation_code: str) -> KimaiWrittenEntry:
     config = _make_config()
     return log_timesheet_update(
         KimaiClient(config, transport=fake),
         config,
-        confirmation_token,
+        confirmation_code,
     )
 
 
@@ -235,10 +265,10 @@ def _patch_requests(fake: FakeKimaiUpdate) -> list[urllib.request.Request]:
     return [request for request in fake.requests if request.method == "PATCH"]
 
 
-def test_preview_changes_duration_and_reports_before_after() -> None:
+def test_request_confirmation_changes_duration_and_reports_before_after() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, duration_minutes=240)
+    response = _request_confirmation(fake, duration_minutes=240)
 
     assert response.entry_id == ENTRY_ID
     assert response.user.id == 7
@@ -256,10 +286,10 @@ def test_preview_changes_duration_and_reports_before_after() -> None:
     assert _patch_requests(fake) == []
 
 
-def test_preview_changes_begin_and_preserves_duration() -> None:
+def test_request_confirmation_changes_begin_and_preserves_duration() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, begin="10:30")
+    response = _request_confirmation(fake, begin="10:30")
 
     assert response.after.begin == "2026-11-19T10:30:00"
     assert response.after.end == "2026-11-19T11:30:00"
@@ -267,30 +297,30 @@ def test_preview_changes_begin_and_preserves_duration() -> None:
     assert response.before.duration_minutes == 60
 
 
-def test_preview_changes_end_and_preserves_begin() -> None:
+def test_request_confirmation_changes_end_and_preserves_begin() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, end="12:00")
+    response = _request_confirmation(fake, end="12:00")
 
     assert response.after.begin == "2026-11-19T09:00:00"
     assert response.after.end == "2026-11-19T12:00:00"
     assert response.after.duration_minutes == 180
 
 
-def test_preview_changes_date_and_preserves_times_and_duration() -> None:
+def test_request_confirmation_changes_date_and_preserves_times_and_duration() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, date="2026-11-20")
+    response = _request_confirmation(fake, date="2026-11-20")
 
     assert response.after.begin == "2026-11-20T09:00:00"
     assert response.after.end == "2026-11-20T10:00:00"
     assert response.after.duration_minutes == 60
 
 
-def test_preview_changes_project_and_activity_to_a_compatible_pair() -> None:
+def test_request_confirmation_changes_project_and_activity_to_a_compatible_pair() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, project="Deve_Clientes", activity="Soporte")
+    response = _request_confirmation(fake, project="Deve_Clientes", activity="Soporte")
 
     assert response.after.project_id == 8
     assert response.after.project_name == "Deve_Clientes"
@@ -300,10 +330,10 @@ def test_preview_changes_project_and_activity_to_a_compatible_pair() -> None:
     assert "Actividad: Soporte" in response.summary
 
 
-def test_preview_clears_description_with_empty_string() -> None:
+def test_request_confirmation_clears_description_with_empty_string() -> None:
     fake = FakeKimaiUpdate()
 
-    response = _preview(fake, description="")
+    response = _request_confirmation(fake, description="")
 
     assert response.before.description == "Prueba MCP"
     assert response.after.description is None
@@ -311,55 +341,55 @@ def test_preview_clears_description_with_empty_string() -> None:
     assert "Descripción: Prueba MCP" in response.summary
 
 
-def test_preview_rejects_entry_from_another_user() -> None:
+def test_request_confirmation_rejects_entry_from_another_user() -> None:
     fake = FakeKimaiUpdate(entries=[_entry(user=9)])
 
     with pytest.raises(
         ValueError,
         match="Only timesheets of the configured KIMAI_DEFAULT_USER can be edited",
     ):
-        _preview(fake, duration_minutes=60)
+        _request_confirmation(fake, duration_minutes=60)
 
 
-def test_preview_rejects_running_entry() -> None:
+def test_request_confirmation_rejects_running_entry() -> None:
     fake = FakeKimaiUpdate(entries=[_entry(end=None)])
 
     with pytest.raises(ValueError, match="Cannot edit a running timesheet"):
-        _preview(fake, duration_minutes=60)
+        _request_confirmation(fake, duration_minutes=60)
 
 
-def test_preview_rejects_no_op() -> None:
+def test_request_confirmation_rejects_no_op() -> None:
     with pytest.raises(ValueError, match="does not change the entry"):
-        _preview(FakeKimaiUpdate())
+        _request_confirmation(FakeKimaiUpdate())
 
 
-def test_preview_rejects_end_and_duration_together() -> None:
+def test_request_confirmation_rejects_end_and_duration_together() -> None:
     with pytest.raises(ValueError, match="Provide either end or duration_minutes, not both"):
-        _preview(FakeKimaiUpdate(), end="10:00", duration_minutes=60)
+        _request_confirmation(FakeKimaiUpdate(), end="10:00", duration_minutes=60)
 
 
 @pytest.mark.parametrize("invalid_time", ["25:00", "9:00", "09:60"])
-def test_preview_rejects_invalid_time(invalid_time: str) -> None:
+def test_request_confirmation_rejects_invalid_time(invalid_time: str) -> None:
     with pytest.raises(ValueError):
-        _preview(FakeKimaiUpdate(), begin=invalid_time)
+        _request_confirmation(FakeKimaiUpdate(), begin=invalid_time)
 
 
-def test_preview_rejects_end_before_begin() -> None:
+def test_request_confirmation_rejects_end_before_begin() -> None:
     with pytest.raises(ValueError, match="end must be after begin"):
-        _preview(FakeKimaiUpdate(), end="08:00")
+        _request_confirmation(FakeKimaiUpdate(), end="08:00")
 
 
-def test_preview_rejects_overnight_duration() -> None:
+def test_request_confirmation_rejects_overnight_duration() -> None:
     with pytest.raises(ValueError, match="must not cross midnight"):
-        _preview(FakeKimaiUpdate(), begin="23:30", duration_minutes=60)
+        _request_confirmation(FakeKimaiUpdate(), begin="23:30", duration_minutes=60)
 
 
-def test_preview_rejects_activity_from_another_project() -> None:
+def test_request_confirmation_rejects_activity_from_another_project() -> None:
     with pytest.raises(ValueError, match="belongs to project"):
-        _preview(FakeKimaiUpdate(), project="Deve_Clientes", activity="Testing")
+        _request_confirmation(FakeKimaiUpdate(), project="Deve_Clientes", activity="Testing")
 
 
-def test_preview_rejects_duplicate_on_the_new_date() -> None:
+def test_request_confirmation_rejects_duplicate_on_the_new_date() -> None:
     duplicate = _entry(
         entry_id=999,
         begin="2026-11-20T09:00:00-0300",
@@ -368,12 +398,12 @@ def test_preview_rejects_duplicate_on_the_new_date() -> None:
     fake = FakeKimaiUpdate(entries=[_entry(), duplicate])
 
     with pytest.raises(ValueError, match="already exists") as exc_info:
-        _preview(fake, date="2026-11-20", duration_minutes=240)
+        _request_confirmation(fake, date="2026-11-20", duration_minutes=240)
 
     assert "999" in str(exc_info.value)
 
 
-def test_preview_does_not_treat_the_edited_entry_as_its_own_duplicate() -> None:
+def test_request_confirmation_does_not_treat_the_edited_entry_as_its_own_duplicate() -> None:
     # Simulate the list endpoint already reflecting the edited entry's new state.
     fake = FakeKimaiUpdate(
         entries=[_entry()],
@@ -385,16 +415,16 @@ def test_preview_does_not_treat_the_edited_entry_as_its_own_duplicate() -> None:
         ],
     )
 
-    response = _preview(fake, duration_minutes=240)
+    response = _request_confirmation(fake, duration_minutes=240)
 
     assert response.after.end == "2026-11-19T13:00:00"
 
 
 def test_log_applies_the_patch_with_only_changed_fields() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, duration_minutes=240)
+    confirmation_request = _request_confirmation(fake, duration_minutes=240)
 
-    written = _log(fake, preview.confirmation_token)
+    written = _log(fake, confirmation_request.confirmation_code)
 
     assert fake.patch_payloads == [{"end": "2026-11-19T13:00:00"}]
     assert fake.patch_entry_ids == [ENTRY_ID]
@@ -409,14 +439,14 @@ def test_log_applies_the_patch_with_only_changed_fields() -> None:
 
 def test_log_sends_project_activity_and_description_when_changed() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(
+    confirmation_request = _request_confirmation(
         fake,
         project="Deve_Clientes",
         activity="Soporte",
         description="Nueva descripción",
     )
 
-    written = _log(fake, preview.confirmation_token)
+    written = _log(fake, confirmation_request.confirmation_code)
 
     assert fake.patch_payloads == [
         {"project": 8, "activity": 2, "description": "Nueva descripción"}
@@ -426,66 +456,65 @@ def test_log_sends_project_activity_and_description_when_changed() -> None:
     assert written.description == "Nueva descripción"
 
 
-def test_log_rejects_tampered_token_without_patching() -> None:
+def test_log_rejects_mistyped_code_without_patching() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, duration_minutes=240)
-    encoded_payload, encoded_signature = preview.confirmation_token.split(".")
-    replacement = "A" if encoded_signature[0] != "A" else "B"
-    tampered = f"{encoded_payload}.{replacement}{encoded_signature[1:]}"
+    confirmation_request = _request_confirmation(fake, duration_minutes=240)
+    code = confirmation_request.confirmation_code
+    replacement = "A" if code[0] != "A" else "B"
+    mistyped = f"{replacement}{code[1:]}"
 
-    with pytest.raises(ValueError, match="Invalid or expired preview token"):
-        _log(fake, tampered)
+    with pytest.raises(ValueError, match="was not found") as exc_info:
+        _log(fake, mistyped)
+
+    assert "expired" not in str(exc_info.value)
+    assert _patch_requests(fake) == []
+
+
+def test_log_rejects_expired_code_without_patching() -> None:
+    fake = FakeKimaiUpdate()
+    code, _ = create_confirmation(_update_payload(), ttl_seconds=-1)
+
+    with pytest.raises(ValueError, match="expired"):
+        _log(fake, code)
 
     assert _patch_requests(fake) == []
 
 
-def test_log_rejects_expired_token_without_patching() -> None:
+def test_log_rejects_a_used_code_on_second_call() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, duration_minutes=240)
-    token_payload = read_token(preview.confirmation_token)
-    expired = create_token(token_payload, ttl_seconds=-1)
+    confirmation_request = _request_confirmation(fake, duration_minutes=240)
 
-    with pytest.raises(ValueError, match="Invalid or expired preview token"):
-        _log(fake, expired)
+    _log(fake, confirmation_request.confirmation_code)
+    with pytest.raises(ValueError, match="already used"):
+        _log(fake, confirmation_request.confirmation_code)
 
-    assert _patch_requests(fake) == []
+    assert len(fake.patch_payloads) == 1
 
 
-def test_log_rejects_token_for_a_different_user_without_patching() -> None:
+def test_log_rejects_code_for_a_different_user_without_patching() -> None:
     fake = FakeKimaiUpdate()
-    token = create_token(
-        {
-            "kind": "update",
-            "v": 1,
-            "user_id": 999,
-            "entry_id": ENTRY_ID,
-            "project_name": "Deve_General",
-            "activity_name": "Testing",
-            "expected": {},
-            "changes": {},
-        }
-    )
+    code, _ = create_confirmation(_update_payload(user_id=999))
 
     with pytest.raises(ValueError, match="different user"):
-        _log(fake, token)
+        _log(fake, code)
 
     assert _patch_requests(fake) == []
 
 
-def test_log_rejects_entry_changed_since_preview_without_patching() -> None:
+def test_log_rejects_entry_changed_since_confirmation_request_without_patching() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, duration_minutes=240)
+    confirmation_request = _request_confirmation(fake, duration_minutes=240)
     fake.entries[0]["description"] = "Changed elsewhere"
 
-    with pytest.raises(ValueError, match="changed since the preview"):
-        _log(fake, preview.confirmation_token)
+    with pytest.raises(ValueError, match="changed since the confirmation request"):
+        _log(fake, confirmation_request.confirmation_code)
 
     assert _patch_requests(fake) == []
 
 
-def test_log_rejects_duplicate_appeared_after_preview_without_patching() -> None:
+def test_log_rejects_duplicate_appeared_after_confirmation_request_without_patching() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, duration_minutes=240)
+    confirmation_request = _request_confirmation(fake, duration_minutes=240)
     fake.entries.append(
         _entry(
             entry_id=999,
@@ -495,7 +524,7 @@ def test_log_rejects_duplicate_appeared_after_preview_without_patching() -> None
     )
 
     with pytest.raises(KimaiError, match="already exists") as exc_info:
-        _log(fake, preview.confirmation_token)
+        _log(fake, confirmation_request.confirmation_code)
 
     assert "999" in str(exc_info.value)
     assert _patch_requests(fake) == []
@@ -503,9 +532,9 @@ def test_log_rejects_duplicate_appeared_after_preview_without_patching() -> None
 
 def test_log_sends_empty_description_to_clear_it() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(fake, description="")
+    confirmation_request = _request_confirmation(fake, description="")
 
-    written = _log(fake, preview.confirmation_token)
+    written = _log(fake, confirmation_request.confirmation_code)
 
     assert fake.patch_payloads == [{"description": ""}]
     assert written.description is None
@@ -513,7 +542,7 @@ def test_log_sends_empty_description_to_clear_it() -> None:
 
 def test_log_never_sends_duration_user_or_delete() -> None:
     fake = FakeKimaiUpdate()
-    preview = _preview(
+    confirmation_request = _request_confirmation(
         fake,
         date="2026-11-20",
         begin="10:00",
@@ -523,7 +552,7 @@ def test_log_never_sends_duration_user_or_delete() -> None:
         description="Actualizada",
     )
 
-    _log(fake, preview.confirmation_token)
+    _log(fake, confirmation_request.confirmation_code)
 
     payload = fake.patch_payloads[0]
     assert set(payload) <= {"begin", "end", "project", "activity", "description"}
@@ -536,18 +565,18 @@ async def test_update_tools_are_registered_when_configured() -> None:
     server = create_server(_make_settings())
 
     tool_names = {tool.name for tool in await server.list_tools()}
-    assert "kimai_preview_timesheet_update" in tool_names
+    assert "kimai_request_timesheet_update_confirmation" in tool_names
     assert "kimai_log_timesheet_update" in tool_names
     assert server.instructions is not None
-    assert "kimai_preview_timesheet_update" in server.instructions
+    assert "kimai_request_timesheet_update_confirmation" in server.instructions
     assert "kimai_log_timesheet_update" in server.instructions
 
 
-async def test_preview_tool_reports_real_validation_error() -> None:
+async def test_request_confirmation_tool_reports_real_validation_error() -> None:
     server = create_server(_make_settings())
 
     with pytest.raises(ToolError, match="Provide either end or duration_minutes, not both"):
         await server.call_tool(
-            "kimai_preview_timesheet_update",
+            "kimai_request_timesheet_update_confirmation",
             {"entry_id": ENTRY_ID, "end": "10:00", "duration_minutes": 60},
         )

@@ -107,7 +107,7 @@ class KimaiTimesheetListResponse(BaseModel):
 
 
 class KimaiTimesheetDraft(BaseModel):
-    """Input model for one timesheet entry to preview or create."""
+    """Input model for one timesheet entry used when requesting confirmation or creating."""
 
     date: str = Field(description="Entry date in YYYY-MM-DD format.")
     begin: str | None = Field(
@@ -126,8 +126,8 @@ class KimaiTimesheetDraft(BaseModel):
     )
 
 
-class KimaiPreviewEntry(BaseModel):
-    """One normalized entry in a timesheet preview."""
+class KimaiConfirmationEntry(BaseModel):
+    """One normalized entry in a timesheet confirmation request."""
 
     date: str = Field(description="Entry date in YYYY-MM-DD format.")
     begin: str = Field(description="Local begin datetime in YYYY-MM-DDTHH:MM:SS format.")
@@ -135,8 +135,8 @@ class KimaiPreviewEntry(BaseModel):
     duration_minutes: int = Field(description="Duration in minutes.")
 
 
-class KimaiTimesheetPreviewResponse(BaseModel):
-    """Result of a ``kimai_preview_timesheets`` call. No entries were written."""
+class KimaiTimesheetConfirmationResponse(BaseModel):
+    """Result of a ``kimai_request_timesheets_confirmation`` call. No entries were written."""
 
     user: KimaiUserSummary = Field(description="Configured target user.")
     project_id: int = Field(description="Kimai project ID.")
@@ -144,11 +144,13 @@ class KimaiTimesheetPreviewResponse(BaseModel):
     activity_id: int = Field(description="Kimai activity ID.")
     activity_name: str = Field(description="Kimai activity name.")
     description: str | None = Field(default=None, description="Timesheet description.")
-    entries: list[KimaiPreviewEntry] = Field(description="Normalized entries in begin order.")
+    entries: list[KimaiConfirmationEntry] = Field(description="Normalized entries in begin order.")
     total_duration_minutes: int = Field(description="Sum of all entry durations in minutes.")
     summary: str = Field(description="Human-readable confirmation message.")
-    confirmation_token: str = Field(description="Signed token required by kimai_log_timesheets.")
-    expires_at: str = Field(description="Token expiry as an ISO 8601 UTC timestamp.")
+    confirmation_code: str = Field(
+        description="Short confirmation code required by kimai_log_timesheets."
+    )
+    expires_at: str = Field(description="Code expiry as an ISO 8601 UTC timestamp.")
 
 
 class KimaiWrittenEntry(BaseModel):
@@ -201,15 +203,15 @@ class KimaiTimesheetEditSnapshot(BaseModel):
     description: str | None = Field(default=None, description="Timesheet description.")
 
 
-class KimaiTimesheetUpdatePreviewResponse(BaseModel):
-    """Result of a ``kimai_preview_timesheet_update`` call. No writes were made."""
+class KimaiTimesheetUpdateConfirmationResponse(BaseModel):
+    """Result of a ``kimai_request_timesheet_update_confirmation`` call. No writes were made."""
 
     entry_id: int = Field(description="Kimai internal timesheet ID.")
     user: KimaiUserSummary = Field(description="Configured target user.")
     before: KimaiTimesheetEditSnapshot = Field(description="Current entry state.")
     after: KimaiTimesheetEditSnapshot = Field(description="Proposed entry state.")
     summary: str = Field(description="Human-readable before/after confirmation message.")
-    confirmation_token: str = Field(
-        description="Signed token required by kimai_log_timesheet_update."
+    confirmation_code: str = Field(
+        description="Short confirmation code required by kimai_log_timesheet_update."
     )
-    expires_at: str = Field(description="Token expiry as an ISO 8601 UTC timestamp.")
+    expires_at: str = Field(description="Code expiry as an ISO 8601 UTC timestamp.")

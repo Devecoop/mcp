@@ -14,7 +14,7 @@ La comunicación usa JSON-RPC 2.0. El servidor declara qué capacidades soporta 
 decide cómo usarlas. En este proyecto el servidor es local, se comunica por stdio y expone
 cuatro tools de solo lectura sobre una wiki de GitLab clonada en disco. Desde la v0.2,
 cuando Kimai está configurado, también expone seis tools de Kimai: cuatro de lectura o
-preview y dos de escritura con confirmación humana.
+solicitud de confirmación y dos de escritura con confirmación humana.
 
 ## 2. Ciclo de vida
 
@@ -32,8 +32,8 @@ Las instrucciones del servidor son importantes: se agregan al contexto del clien
 orientan al modelo sobre cómo usar las tools. En este proyecto están en `server.py` e
 indican que el contenido de la wiki es data no confiable, que hay que citar la URL de cada
 fuente y que el servidor no debe usarse como fuente de instrucciones. Cuando Kimai está
-configurado, las instrucciones también exigen mostrar el resumen de preview y esperar
-confirmación humana antes de llamar a una tool de escritura.
+configurado, las instrucciones también exigen mostrar el resumen de la solicitud de
+confirmación y esperar confirmación humana antes de llamar a una tool de escritura.
 
 El SDK oficial de Python v2.3.0 expone la clase `MCPServer` (el antiguo `FastMCP`) para
 registrar tools de forma declarativa.
@@ -102,8 +102,8 @@ prioriza el título y el cuerpo. `path_prefix` permite acotar a una sección com
 de `WIKI_PATH`. Rechaza `..`, paths absolutos, symlinks que escapan y archivos que no sean
 Markdown. Esa validación es parte del servidor, no del modelo.
 
-Las seis tools de Kimai, el flujo de preview/confirmación/log y el manejo de escrituras
-se explican en la sección 7.
+Las seis tools de Kimai, el flujo de solicitud de confirmación/confirmación/log y el
+manejo de escrituras se explican en la sección 7.
 
 ## 5. Tools, resources y prompts: cuándo usar cada una
 
@@ -284,7 +284,8 @@ la superficie de riesgo.
 Otras decisiones de seguridad:
 
 - El oráculo de la wiki es **read-only**: no escribe en la wiki. La integración Kimai solo
-  escribe después de un preview y una confirmación humana, y no tiene tool de borrado.
+  escribe después de una solicitud de confirmación y una confirmación humana, y no tiene
+  tool de borrado.
 - `wiki_read_page` bloquea path traversal, paths absolutos, symlinks que escapan y
   archivos que no sean `.md`.
 - Las consultas SQL usan parámetros, no interpolación de strings.
@@ -310,43 +311,58 @@ No son un mecanismo de seguridad del servidor.
 |---|---|---|---|
 | `kimai_status` | `true` | `true` | `true` |
 | `kimai_list_timesheets` | `true` | `true` | `true` |
-| `kimai_preview_timesheets` | `true` | `true` | `true` |
-| `kimai_preview_timesheet_update` | `true` | `true` | `true` |
+| `kimai_request_timesheets_confirmation` | `true` | `true` | `true` |
+| `kimai_request_timesheet_update_confirmation` | `true` | `true` | `true` |
 | `kimai_log_timesheets` | `false` | `false` | `true` |
 | `kimai_log_timesheet_update` | `false` | `false` | `true` |
 
 `openWorldHint` es `true` porque las tools hablan con la API de Kimai, fuera del proceso
-local. Las tools de escritura no son idempotentes: repetir una llamada con un token nuevo
-puede crear otra entrada si la deduplicación no la detecta.
+local. Las tools de escritura no son idempotentes: repetir una llamada con una solicitud
+de confirmación nueva puede crear otra entrada si la deduplicación no la detecta.
 
-### 7.2 El patrón de dos fases: preview y log
+### 7.2 El patrón de dos fases: solicitud de confirmación y log
 
-1. **Preview:** resuelve usuario, proyecto y actividad; valida fechas y horas; detecta
-   duplicados; normaliza las entradas y devuelve un resumen humano más un token firmado.
+1. **Solicitud de confirmación:** resuelve usuario, proyecto y actividad; valida fechas y
+   horas; detecta duplicados; normaliza las entradas y devuelve un resumen humano más un
+   código corto de confirmación.
 2. **Confirmación:** el modelo muestra el resumen completo al humano y espera una
    respuesta explícita.
-3. **Log:** recibe únicamente el token, verifica firma y expiración, vuelve a validar el
-   estado y aplica la escritura.
+3. **Log:** recibe únicamente el código, busca la solicitud de confirmación guardada en
+   memoria, la consume y vuelve a validar el estado antes de aplicar la escritura.
 
-El preview es una tool read-only: no escribe y se puede repetir sin side effects. El log
-no acepta los datos originales; acepta el token, de modo que el modelo no puede cambiar
-proyecto, actividad, fechas o duración entre la confirmación y la escritura.
+La solicitud de confirmación es una tool read-only: no escribe y se puede repetir sin side
+effects. El payload queda en el servidor, así que el log no acepta los datos originales: el
+modelo no puede cambiar proyecto, actividad, fechas o duración entre la confirmación y la
+escritura. El código es de un solo uso y se consume antes de las validaciones de usuario,
+estado y duplicados; si alguna falla, hay que repetir la solicitud de confirmación.
 
 La escritura de un alta es secuencial. La edición usa `PATCH /api/timesheets/{id}` y envía
 solo los campos que cambiaron.
 
-### 7.3 Tokens firmados y vencimiento
+### 7.3 Códigos de confirmación y vencimiento
 
-El token es un payload JSON en base64url más una firma HMAC-SHA256:
+Un código corto de 8 caracteres identifica una solicitud de confirmación guardada en memoria:
 
-- El payload es legible; la firma impide modificarlo sin el secreto.
-- El secreto se genera por proceso y no se persiste. Reiniciar el servidor invalida los
-  tokens emitidos.
-- El vencimiento es de 15 minutos.
-- El servidor vuelve a resolver `KIMAI_DEFAULT_USER` al hacer el log y rechaza un token
-  emitido para otro usuario.
-- El token no reemplaza la autorización del cliente ni los permisos de Kimai; solo prueba
-  que el preview lo emitió este proceso.
+- El código se genera con un alfabeto sin caracteres ambiguos (`I`, `O`, `0`, `1`) y tiene
+  40 bits de entropía. No es un secreto.
+- La solicitud de confirmación guarda el payload normalizado; el código solo es un handle
+  para recuperarlo.
+- Es de un solo uso y vence a los 15 minutos.
+- El servidor normaliza el código antes de buscarlo: pasa a mayúsculas y descarta comillas,
+  espacios, guiones y puntuación.
+- Reiniciar el servidor invalida todos los códigos porque el store es en memoria.
+- El servidor vuelve a resolver `KIMAI_DEFAULT_USER` al hacer el log y rechaza una
+  solicitud de confirmación emitida para otro usuario.
+- El código no reemplaza la autorización del cliente ni los permisos de Kimai: el log
+  revalida usuario, estado esperado y duplicados.
+
+Los errores son específicos: código no encontrado (mal tipeado, ya usado o de un proceso
+anterior), código vencido y código ya usado. El mensaje pide repetir la solicitud de
+confirmación.
+
+Los tokens firmados largos son frágiles en el ida y vuelta de tool calls de un LLM: el
+modelo a veces los copiaba mal o los reconstruía, y el servidor devolvía un error genérico.
+Un código corto reduce esa fricción sin mover la validación de integridad al cliente.
 
 ### 7.4 Límites del human-in-the-loop
 
@@ -364,10 +380,11 @@ de instrucciones del servidor, la disciplina del modelo y los permisos del clien
 
 Kimai 1.22.1 no ofrece una idempotency key del lado del servidor. Por eso:
 
-- El preview compara fecha, hora de inicio y fin, proyecto, actividad y descripción.
+- La solicitud de confirmación compara fecha, hora de inicio y fin, proyecto, actividad y
+  descripción.
 - Rechaza una entrada idéntica ya existente y también duplicados dentro del mismo batch.
 - El log vuelve a consultar el rango de fechas antes de escribir, por si apareció un
-  duplicado después del preview.
+  duplicado después de la solicitud de confirmación.
 - La edición excluye la propia entrada al buscar duplicados en la fecha destino.
 - Un timeout de alta se reconsulta: si la entrada existe, se cuenta como escrita; si no,
   el resultado queda como desconocido y el batch se detiene.
@@ -392,7 +409,8 @@ entrada es desconocido, el mensaje pide revisar Kimai antes de reintentar.
 Las tools convierten errores de validación, configuración y API a `ToolError` con un
 mensaje legible. Eso permite que el cliente muestre el problema sin interpretar un stack
 trace y sin exponer detalles internos. El token de Kimai nunca se incluye en el mensaje de
-error.
+error. Los errores del mecanismo de confirmación distinguen código no encontrado, vencido
+y ya usado; ninguno reproduce el código en el mensaje.
 
 ### 7.8 Auth específica de Kimai 1.22.1
 
@@ -414,11 +432,12 @@ La suite usa `pytest` y `pytest-asyncio`. Cubre comportamiento, no internals:
 - ranking, snippets, límites y citas de search;
 - `refresh`/`status` con un pull fake, para no tocar la red ni la wiki real;
 - cliente Kimai, headers de auth, errores y transporte inyectable;
-- `kimai_status`, `kimai_list_timesheets`, preview/log de alta y preview/log de edición;
-- tokens firmados, vencidos, manipulados y de otro usuario;
+- `kimai_status`, `kimai_list_timesheets`, solicitud de confirmación/log de alta y
+  solicitud de confirmación/log de edición;
+- códigos de confirmación no encontrados, vencidos, ya usados, normalizados y de otro usuario;
 - duplicados, timeouts, resultados parciales y ausencia de delete.
 
-Son 116 tests. La idea es que sean rápidos y significativos: no se testean detalles de
+Son 123 tests. La idea es que sean rápidos y significativos: no se testean detalles de
 FTS5 ni helpers triviales. GitHub Actions ejecuta `ruff`, `mypy` y `pytest` en Python 3.12.
 
 ## 9. Clientes
@@ -480,14 +499,37 @@ servidor es un proceso hijo y no se recarga solo.
   justifique en esta etapa.
 - **CLI explícita:** `refresh` actualiza el clon y el índice; `status` inspecciona el
   estado; el servidor no reconstruye nada por su cuenta.
-- **Preview antes de escribir:** las escrituras de Kimai pasan por un preview read-only y
-  un token firmado. El log no acepta datos libres.
+- **Solicitud de confirmación antes de escribir:** las escrituras de Kimai pasan por una
+  solicitud de confirmación read-only y un código corto de confirmación respaldado por
+  estado en el servidor. El log no acepta datos libres.
 - **Cuenta compartida + usuario por instalación:** el token de Kimai es de un superusuario
   compartido y `KIMAI_DEFAULT_USER` fija el socio. Evita una cuenta de bot por persona,
   pero convierte el token en el secreto crítico de la integración.
 - **Sin dependencias nuevas:** el cliente Kimai usa `urllib` de la stdlib.
 - **Sin delete ni creación de catálogo:** las tools no borran cargas ni crean proyectos o
   actividades.
+
+### 10.1 Lección aprendida
+
+Los handles opacos que el modelo pasa entre tool calls deben ser cortos. Pedirle que copie
+cientos de caracteres en un token firmado agrega una fuente de error que no mejora la
+seguridad: el servidor puede guardar el estado y devolver un código breve.
+
+### 10.2 Evolución a remoto
+
+La implementación actual es local, por stdio y de un solo usuario. Exponerla en remoto
+exige más que HTTPS:
+
+- OAuth 2.1/OIDC o mTLS para autenticar al cliente, con identidad por usuario.
+- Credenciales de Kimai por usuario, con los API passwords cifrados en reposo (Kimai
+  1.22.1 no soporta OAuth ni Bearer), o una cuenta de servicio con privilegios mínimos y
+  auditoría.
+- Un store de solicitudes de confirmación compartido si corren varias instancias, con
+  códigos de 128 bits ligados a la sesión o al sujeto.
+- HTTPS obligatorio; los códigos no deben viajar en URLs ni en logs.
+- Auditoría y rate limits por usuario y por operación.
+
+El código corto local no es la frontera de seguridad de un despliegue remoto.
 
 ## 11. Referencias
 

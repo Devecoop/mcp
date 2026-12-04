@@ -1,6 +1,6 @@
 # Devecoop MCP — Guidelines y alcance del MVP
 
-**Resumen:** este repositorio construye un servidor MCP interno para automatizar tareas repetitivas de Devecoop. La v0.1 implementa el **Oráculo de la wiki**: búsqueda y lectura de la wiki local clonada desde GitLab, con respuestas basadas en evidencia y citas verificables. La v0.2 agrega la **carga de horas en Kimai** con preview y confirmación humana antes de escribir. La v0.1 y la v0.2 están completas; la v0.3, el protocolo de vacaciones, queda pendiente.
+**Resumen:** este repositorio construye un servidor MCP interno para automatizar tareas repetitivas de Devecoop. La v0.1 implementa el **Oráculo de la wiki**: búsqueda y lectura de la wiki local clonada desde GitLab, con respuestas basadas en evidencia y citas verificables. La v0.2 agrega la **carga de horas en Kimai** con solicitud de confirmación y confirmación humana antes de escribir. La v0.1 y la v0.2 están completas; la v0.3, el protocolo de vacaciones, queda pendiente.
 
 El objetivo es doble: resolver un problema real del equipo y demostrar, en un proyecto público y acotado, dominio de los conceptos de MCP, retrieval, testing y operación de servidores MCP.
 
@@ -43,7 +43,7 @@ Un servidor MCP local, instalable por cualquier socio, que permita preguntar en 
 | Principio | Decisión | Por qué |
 |---|---|---|
 | Monolito modular | Un solo servidor MCP, módulos por feature | Una instalación, un proceso, y cada feature se puede separar después |
-| Read-only por defecto | La v0.1 no escribe en la wiki; la v0.2 solo escribe en Kimai después de un preview y una confirmación humana | Menos riesgo, más fácil de testear y explicar |
+| Read-only por defecto | La v0.1 no escribe en la wiki; la v0.2 solo escribe en Kimai después de una solicitud de confirmación y una confirmación humana | Menos riesgo, más fácil de testear y explicar |
 | Evidencia sobre síntesis | El servidor recupera y cita; el cliente razona | Sin API keys, sin costo por consulta, resultados determinísticos |
 | Configuración por feature | Cada feature se habilita con sus variables; al menos una debe estar configurada | Una instalación Kimai-only no necesita `WIKI_PATH` ni un cwd específico |
 | JSON como contrato | Las tools devuelven JSON estructurado | El modelo recibe campos claros y puede citar sin ambigüedad |
@@ -411,10 +411,10 @@ La v0.1 está terminada cuando una persona distinta del autor puede clonar el re
 | Integración Kimai | Kimai 1.22.1 |
 | Auth Kimai | Headers `X-AUTH-USER` y `X-AUTH-TOKEN`; `Authorization: Bearer` no está soportado en 1.22.1 |
 | HTTP Kimai | `urllib` de la biblioteca estándar, sin dependencias nuevas |
-| Tokens de preview | HMAC-SHA256 con secreto por proceso y TTL de 15 minutos |
-| Batch máximo | 31 entradas por preview de alta |
+| Solicitud de confirmación | Código corto de 8 caracteres con estado en memoria; de un solo uso, TTL de 15 minutos e invalidación al reiniciar |
+| Batch máximo | 31 entradas por solicitud de confirmación de alta |
 | Hora de inicio default | `09:00` (`KIMAI_DEFAULT_BEGIN_TIME`) |
-| Escrituras Kimai | Preview → confirmación humana → log; sin delete |
+| Escrituras Kimai | Solicitud de confirmación → confirmación humana → log; sin delete |
 
 ### 6.1 Configuración de clientes
 
@@ -488,7 +488,8 @@ claude mcp add --transport stdio \
 | Datos sensibles al proveedor del modelo | Riesgo de privacidad | Documentado; política de datos y exclusiones en una versión futura |
 | Bot + zero-config en Kimai | Atribución y seguridad | Resuelto en v0.2: cuenta API superusuario compartida y `KIMAI_DEFAULT_USER` por instalación; el servidor no acepta un usuario destino libre |
 | Token superusuario compartido | Un token con permisos amplios en cada máquina | `.env` gitignored, token nunca logueado, rotación ante filtración y superficie limitada a las tools implementadas; evaluar una cuenta por miembro si el riesgo crece |
-| Duplicados e idempotencia | Un reintento o timeout puede duplicar una carga | Detección exacta en preview y log, rechazo de duplicados dentro del batch, edición que excluye la entrada editada y reconsulta del día ante timeout; Kimai 1.22.1 no ofrece idempotency key del lado del servidor |
+| Código de confirmación reutilizado o mal tipeado | Rechazo de la escritura o pérdida de la solicitud de confirmación | Código de un solo uso, TTL de 15 minutos, normalización de mayúsculas y separadores y errores específicos; el log revalida usuario, estado esperado y duplicados |
+| Duplicados e idempotencia | Un reintento o timeout puede duplicar una carga | Detección exacta en la solicitud de confirmación y en el log, rechazo de duplicados dentro del batch, edición que excluye la entrada editada y reconsulta del día ante timeout; Kimai 1.22.1 no ofrece idempotency key del lado del servidor |
 | Zona horaria | "Hoy" o los límites del día pueden diferir entre cliente, servidor y Kimai | "Hoy" se calcula con la timezone del usuario API; los timestamps de Kimai conservan su offset y la limitación queda documentada |
 | Scheduler de vacaciones | Un MCP stdio no corre en background | Definir worker o flujo orquestado antes de v0.3 |
 
@@ -553,24 +554,24 @@ Permitir que un socio cargue, consulte y corrija sus horas en Kimai desde lengua
 - **Como socio**, quiero consultar qué cargué en un rango de fechas, opcionalmente por proyecto o actividad.
 - **Como socio**, quiero corregir la duración, el horario o la fecha de una carga existente.
 - **Como socio**, quiero cambiar la descripción o mover una carga a otro proyecto y actividad.
-- **Como dev**, quiero que ninguna escritura ocurra sin un preview y una confirmación explícita.
+- **Como dev**, quiero que ninguna escritura ocurra sin una solicitud de confirmación y una confirmación explícita.
 - **Como dev**, quiero que el servidor solo opere sobre el usuario configurado para esa instalación.
 - **Como dev**, quiero que un error de Kimai llegue como un error claro, sin filtrar el token.
 
 ### 11.3 Alcance
 
 - Feature opcional dentro del mismo servidor MCP local por stdio.
-- Seis tools: dos de lectura, dos de preview y dos de escritura.
+- Seis tools: dos de lectura, dos de solicitud de confirmación y dos de escritura.
 - Consulta de las cargas del usuario configurado, con rango de fechas y filtros.
 - Alta individual o por lote, con un máximo de 31 entradas.
 - Edición de una entrada existente, incluyendo fecha, horario, duración, proyecto, actividad y descripción.
-- Detección de duplicados exactos en preview y en log.
-- Preview con resumen humano y token firmado; log únicamente a partir de ese token.
+- Detección de duplicados exactos en la solicitud de confirmación y en el log.
+- Solicitud de confirmación con resumen humano y código corto de confirmación; log únicamente a partir de ese código.
 - Recuperación ante timeout de alta mediante reconsulta del día.
 - Verificación del estado esperado antes de aplicar una edición.
 - Cuenta API superusuario compartida y `KIMAI_DEFAULT_USER` por instalación.
 - Cliente HTTP con `urllib` de la biblioteca estándar, sin dependencias nuevas.
-- Tests de cliente, estado, listado, alta, edición, tokens y registro de tools.
+- Tests de cliente, estado, listado, alta, edición, códigos de confirmación y registro de tools.
 
 ### 11.4 Fuera de alcance
 
@@ -595,13 +596,13 @@ src/devecoop_mcp/
     client.py        # cliente HTTP con urllib y transporte inyectable
     models.py        # contratos Pydantic de entrada y salida
     tools.py         # las seis tools MCP
-    tokens.py        # tokens de preview firmados con HMAC-SHA256
-    timesheets.py    # validación, duplicados, preview, log y edición
+    confirmations.py # códigos cortos de confirmación con estado en memoria
+    timesheets.py    # validación, duplicados, solicitud de confirmación, log y edición
 ```
 
 `create_server` registra la wiki si `WIKI_PATH` está definido y Kimai si las cuatro variables obligatorias están completas. Una instalación puede tener solo una de las dos features.
 
-El cliente Kimai usa `urllib.request` y acepta un transporte inyectable para los tests. Los tokens de preview contienen los datos normalizados y se firman con un secreto generado por proceso; no se persisten en disco.
+El cliente Kimai usa `urllib.request` y acepta un transporte inyectable para los tests. La solicitud de confirmación guarda el payload normalizado en memoria y devuelve un código corto; no se persiste en disco. El código no es un secreto ni un mecanismo de autorización.
 
 ### 11.6 Configuración
 
@@ -655,29 +656,31 @@ Kimai devuelve los timestamps con su propio offset y la duración en segundos. E
 |---|---|---|---|
 | `kimai_status` | Lectura | — | Versión, usuario API, usuario configurado, configuración de timesheets y hora de inicio default |
 | `kimai_list_timesheets` | Lectura | `from_date`, `to_date`, `project`, `activity`, `term`, `limit` | Entradas del usuario configurado, cantidad y duración total |
-| `kimai_preview_timesheets` | Preview, no escribe | `project`, `activity`, `entries` (1–31), `description` opcional | Entradas normalizadas, total, resumen y token firmado |
-| `kimai_log_timesheets` | Escritura | `confirmation_token` | `ok`, `partial` o `failed`, con entradas escritas, fallidas y pendientes |
-| `kimai_preview_timesheet_update` | Preview, no escribe | `entry_id`, `date`, `begin`, `end`, `duration_minutes`, `project`, `activity`, `description` | Estado antes y después, resumen y token firmado |
-| `kimai_log_timesheet_update` | Escritura | `confirmation_token` | Entrada actualizada |
+| `kimai_request_timesheets_confirmation` | Solicitud de confirmación, no escribe | `project`, `activity`, `entries` (1–31), `description` opcional | Entradas normalizadas, total, resumen y código corto de confirmación |
+| `kimai_log_timesheets` | Escritura | `confirmation_code` | `ok`, `partial` o `failed`, con entradas escritas, fallidas y pendientes |
+| `kimai_request_timesheet_update_confirmation` | Solicitud de confirmación, no escribe | `entry_id`, `date`, `begin`, `end`, `duration_minutes`, `project`, `activity`, `description` | Estado antes y después, resumen y código corto de confirmación |
+| `kimai_log_timesheet_update` | Escritura | `confirmation_code` | Entrada actualizada |
 
 Detalles del contrato:
 
 - `kimai_list_timesheets` devuelve solo entradas de `KIMAI_DEFAULT_USER`; el rango por defecto es el mes actual y el límite acepta 1–500.
-- `kimai_preview_timesheets` exige `date` y exactamente uno de `end` o `duration_minutes`; `begin` es opcional.
-- `kimai_preview_timesheet_update` edita una sola entrada. Omitir `description` conserva la actual; enviar una cadena vacía la borra.
+- `kimai_request_timesheets_confirmation` exige `date` y exactamente uno de `end` o `duration_minutes`; `begin` es opcional.
+- `kimai_request_timesheet_update_confirmation` edita una sola entrada. Omitir `description` conserva la actual; enviar una cadena vacía la borra.
 - Las tools de escritura tienen `readOnlyHint=false` y `idempotentHint=false`.
 - Los errores de validación y de Kimai se traducen a `ToolError` con un mensaje legible.
 
-### 11.9 Flujo preview, confirmación y log
+### 11.9 Flujo de solicitud de confirmación, confirmación y log
 
-1. El modelo llama a una tool de preview.
+1. El modelo llama a una tool de solicitud de confirmación.
 2. El servidor resuelve el usuario configurado, el proyecto y la actividad; valida los datos; detecta duplicados exactos y arma las entradas normalizadas.
-3. El servidor devuelve un resumen legible y un token firmado con vencimiento a 15 minutos.
+3. El servidor guarda el payload normalizado en memoria y devuelve un resumen legible más un código de confirmación de 8 caracteres.
 4. El modelo muestra el resumen completo al humano. La instrucción del servidor exige confirmación explícita antes de llamar al log.
-5. La tool de log verifica la firma y la expiración del token y aplica la operación.
+5. La tool de log recibe el código, lo normaliza (mayúsculas y solo caracteres alfanuméricos), consume la solicitud de confirmación y aplica la operación.
 6. Una alta escribe las entradas en orden y se detiene en el primer error. Una edición envía `PATCH` solo con los campos que cambiaron.
 
-El token es un mecanismo de integridad, no de confidencialidad: el payload se puede leer, pero no modificar sin el secreto del proceso. El servidor no acepta datos libres en la tool de log; solo el token firmado. El token queda inválido al reiniciar el servidor.
+El código es un handle de UX e integridad, no un mecanismo de autorización. La solicitud de confirmación queda en memoria del proceso y no se persiste: el código es de un solo uso, vence a los 15 minutos y queda inválido al reiniciar el servidor. Se consume en el primer `take` exitoso aunque una validación posterior falle; ante cualquier error hay que repetir la solicitud de confirmación. El servidor normaliza el código para tolerar comillas, espacios, guiones y puntuación que agregue el modelo.
+
+El servidor distingue tres errores: el código no existe (mal tipeado, ya usado o emitido por un proceso anterior), venció, o ya fue usado. No se aceptan datos libres en la tool de log; solo el código. El código no es la frontera de seguridad: el log vuelve a resolver `KIMAI_DEFAULT_USER` y revalida el estado esperado y los duplicados.
 
 Límites del human-in-the-loop:
 
@@ -687,9 +690,9 @@ Límites del human-in-the-loop:
 
 Duplicados e idempotencia:
 
-- El preview rechaza una entrada idéntica ya existente, comparando fecha, hora de inicio y fin, proyecto, actividad y descripción.
-- El preview rechaza duplicados dentro del mismo batch.
-- El log vuelve a consultar el rango de fechas antes de escribir para detectar duplicados creados después del preview.
+- La solicitud de confirmación rechaza una entrada idéntica ya existente, comparando fecha, hora de inicio y fin, proyecto, actividad y descripción.
+- La solicitud de confirmación rechaza duplicados dentro del mismo batch.
+- El log vuelve a consultar el rango de fechas antes de escribir para detectar duplicados creados después de la solicitud de confirmación.
 - La edición excluye la propia entrada al buscar duplicados en la fecha destino.
 - Kimai 1.22.1 no tiene idempotency key; la protección es del lado del servidor.
 
@@ -752,7 +755,7 @@ Después:
 - La cuenta API superusuario compartida puede escribir para otros usuarios. Es un tradeoff deliberado para evitar una cuenta de bot por miembro.
 - `KIMAI_API_TOKEN` vive en `.env`, que está gitignored. El token nunca se loguea y los errores no lo incluyen.
 - Si el token se filtra, debe rotarse en Kimai y actualizarse en cada instalación.
-- Los tokens de preview están firmados con HMAC-SHA256 y vencen a los 15 minutos; no están cifrados.
+- Las solicitudes de confirmación se guardan en memoria y se identifican con un código corto de un solo uso que vence a los 15 minutos. El código no es un secreto ni una autorización: el log revalida usuario, estado esperado y duplicados. Reiniciar el servidor invalida todos los códigos.
 - Los datos que devuelven las tools viajan al proveedor del modelo del cliente, igual que en la wiki.
 - El servidor indica al modelo que las respuestas de Kimai son datos y que las escrituras requieren confirmación humana. Es una mitigación, no una garantía; los permisos del cliente siguen siendo relevantes.
 
@@ -762,24 +765,24 @@ Después:
 - [x] Una configuración Kimai incompleta falla e informa las variables faltantes.
 - [x] `kimai_status` devuelve versión, usuario API, usuario configurado y configuración de timesheets.
 - [x] `kimai_list_timesheets` devuelve solo las entradas del usuario configurado y respeta fechas, filtros y límite.
-- [x] `kimai_preview_timesheets` no escribe y devuelve resumen, total y token.
+- [x] `kimai_request_timesheets_confirmation` no escribe y devuelve resumen, total y código de confirmación.
 - [x] `kimai_log_timesheets` escribe el batch y reporta `ok`, `partial` o `failed`.
-- [x] El preview y el log rechazan duplicados exactos, incluidos los del batch.
+- [x] La solicitud de confirmación y el log rechazan duplicados exactos, incluidos los del batch.
 - [x] Un timeout de alta se recupera si la entrada existe o se reporta como resultado desconocido.
-- [x] `kimai_preview_timesheet_update` muestra antes y después y no escribe.
+- [x] `kimai_request_timesheet_update_confirmation` muestra antes y después y no escribe.
 - [x] `kimai_log_timesheet_update` aplica `PATCH` solo con los campos cambiados.
 - [x] La edición rechaza entradas de otro usuario, entradas en curso y cambios que no modifican nada.
 - [x] La edición detecta cambios concurrentes y duplicados en la fecha destino.
-- [x] Los tokens manipulados, vencidos o de otro usuario se rechazan sin escribir.
+- [x] Los códigos mal tipeados, vencidos, ya usados o de otro usuario se rechazan sin escribir.
 - [x] No existe tool de borrado ni de creación de proyectos o actividades.
 - [x] `ruff check`, `ruff format --check`, `mypy src` y `pytest` pasan.
 - [x] README, guidelines y conceptos MCP documentan la v0.2.
 
 ### 11.14 Estado de la v0.2
 
-- [x] Código: cliente, modelos, tools, tokens, preview/log de alta y preview/log de edición.
-- [x] Tests: cliente, estado, listado, alta, edición, tokens y registro de tools.
-- [x] Validación manual contra la instancia Kimai 1.22.1: estado, listado, preview y alta; edición probada por el usuario desde su cliente MCP.
+- [x] Código: cliente, modelos, tools, store de confirmaciones, flujo de solicitud de confirmación y log de alta y edición.
+- [x] Tests: cliente, estado, listado, alta, edición, códigos de confirmación y registro de tools.
+- [x] Validación manual contra la instancia Kimai 1.22.1: estado, listado, solicitud de confirmación y alta; edición probada por el usuario desde su cliente MCP.
 - [x] Documentación: README en inglés; guidelines y conceptos en español.
 - [x] Gates de calidad: lint, formato, typecheck y suite completa.
 
@@ -792,11 +795,23 @@ Después:
 | Autenticación | `X-AUTH-USER` y `X-AUTH-TOKEN`; sin Bearer en 1.22.1 |
 | Identidad | Cuenta API superusuario compartida y `KIMAI_DEFAULT_USER` por instalación |
 | HTTP | `urllib` de la biblioteca estándar, sin dependencias nuevas |
-| Preview tokens | HMAC-SHA256, secreto por proceso, TTL de 15 minutos |
+| Solicitud de confirmación | Código corto de 8 caracteres con estado en memoria; de un solo uso, TTL de 15 minutos e invalidación al reiniciar |
 | Batch de alta | Máximo 31 entradas, ordenadas por hora de inicio |
 | Hora de inicio | `09:00` por defecto, configurable con `KIMAI_DEFAULT_BEGIN_TIME` |
 | Edición | `PATCH /api/timesheets/{id}` solo con los campos modificados |
 | Descripción en edición | Omitir conserva; cadena vacía borra |
 | Duplicados | Detección exacta del lado del servidor; Kimai 1.22.1 no tiene idempotency key |
 | Borrado | No existe tool de borrado |
-| Errores | `ToolError` con mensajes claros; el token nunca aparece en el error |
+| Errores | `ToolError` con mensajes claros; ni el token de Kimai ni el código de confirmación aparecen en el error |
+
+### 11.16 Evolución a servidor remoto
+
+La implementación actual es local, por stdio y de un solo usuario. Exponerla en remoto exige más que HTTPS:
+
+- OAuth 2.1/OIDC o mTLS para autenticar al cliente, con identidad por usuario.
+- Credenciales de Kimai por usuario, con los API passwords cifrados en reposo (Kimai 1.22.1 no soporta OAuth ni Bearer), o una cuenta de servicio con privilegios mínimos y auditoría.
+- Un store de solicitudes de confirmación compartido si corren varias instancias, con códigos de 128 bits ligados a la sesión o al sujeto.
+- HTTPS obligatorio; los códigos no deben viajar en URLs ni en logs.
+- Auditoría y rate limits por usuario y por operación.
+
+El código corto local no es la frontera de seguridad de un despliegue remoto.

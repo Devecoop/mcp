@@ -1,7 +1,7 @@
 """MCP tools for the Kimai integration.
 
 The read-only ``kimai_status`` and ``kimai_list_timesheets`` tools are exposed
-next to the preview/log write flow.
+next to the confirmation-request/log write flow.
 """
 
 from __future__ import annotations
@@ -17,12 +17,12 @@ from devecoop_mcp.core.errors import KimaiError
 from devecoop_mcp.kimai.models import (
     KimaiStatusResponse,
     KimaiTimesheetConfigSummary,
+    KimaiTimesheetConfirmationResponse,
     KimaiTimesheetDraft,
     KimaiTimesheetEntry,
     KimaiTimesheetListResponse,
     KimaiTimesheetLogResponse,
-    KimaiTimesheetPreviewResponse,
-    KimaiTimesheetUpdatePreviewResponse,
+    KimaiTimesheetUpdateConfirmationResponse,
     KimaiVersionSummary,
     KimaiWrittenEntry,
     kimai_user_summary,
@@ -30,8 +30,8 @@ from devecoop_mcp.kimai.models import (
 from devecoop_mcp.kimai.timesheets import (
     log_timesheet_update,
     log_timesheets,
-    preview_timesheet_update,
-    preview_timesheets,
+    request_timesheet_update_confirmation,
+    request_timesheets_confirmation,
 )
 
 if TYPE_CHECKING:
@@ -57,25 +57,27 @@ KIMAI_LIST_TIMESHEETS_DESCRIPTION = (
     "project, activity or description. Read-only."
 )
 
-KIMAI_PREVIEW_TIMESHEETS_DESCRIPTION = (
-    "Validate a batch of timesheets for the configured user and return a "
-    "human-readable confirmation summary plus a signed token. Does not write."
+KIMAI_REQUEST_TIMESHEETS_CONFIRMATION_DESCRIPTION = (
+    "Create a confirmation request for a batch of timesheets for the configured user "
+    "and return a human-readable confirmation summary plus a short confirmation code. "
+    "Does not write."
 )
 
 KIMAI_LOG_TIMESHEETS_DESCRIPTION = (
-    "Write the timesheets from a preview token. Only call after the human "
-    "explicitly confirms the exact preview summary."
+    "Write the timesheets from a confirmation code. The code is short-lived and "
+    "single-use. Only call after the human explicitly confirms the exact summary from "
+    "the confirmation request."
 )
 
-KIMAI_PREVIEW_TIMESHEET_UPDATE_DESCRIPTION = (
-    "Validate an update to one of the configured user's timesheets and return a "
-    "before/after summary plus a signed token. Omit description to keep it; pass "
-    "an empty string to clear it. Does not write."
+KIMAI_REQUEST_TIMESHEET_UPDATE_CONFIRMATION_DESCRIPTION = (
+    "Request confirmation for an update to one of the configured user's timesheets and "
+    "return a before/after summary plus a short confirmation code. Omit description to "
+    "keep it; pass an empty string to clear it. Does not write."
 )
 
 KIMAI_LOG_TIMESHEET_UPDATE_DESCRIPTION = (
-    "Apply the timesheet update from a preview token. Only call after the human "
-    "explicitly confirms the before/after summary."
+    "Apply the timesheet update from a confirmation code. The code is short-lived and "
+    "single-use. Only call after the human explicitly confirms the before/after summary."
 )
 
 
@@ -231,17 +233,17 @@ def register_tools(mcp: MCPServer, client: KimaiClient, config: KimaiConfig) -> 
 
     @mcp.tool(
         annotations=TOOL_ANNOTATIONS,
-        description=KIMAI_PREVIEW_TIMESHEETS_DESCRIPTION,
+        description=KIMAI_REQUEST_TIMESHEETS_CONFIRMATION_DESCRIPTION,
     )
-    def kimai_preview_timesheets(
+    def kimai_request_timesheets_confirmation(
         project: str,
         activity: str,
         entries: list[KimaiTimesheetDraft],
         description: str | None = None,
-    ) -> KimaiTimesheetPreviewResponse:
-        """Preview a batch of timesheets without writing."""
+    ) -> KimaiTimesheetConfirmationResponse:
+        """Request confirmation for a batch of timesheets without writing."""
         try:
-            return preview_timesheets(
+            return request_timesheets_confirmation(
                 client,
                 config,
                 project,
@@ -260,18 +262,18 @@ def register_tools(mcp: MCPServer, client: KimaiClient, config: KimaiConfig) -> 
         ),
         description=KIMAI_LOG_TIMESHEETS_DESCRIPTION,
     )
-    def kimai_log_timesheets(confirmation_token: str) -> KimaiTimesheetLogResponse:
-        """Write timesheets from a confirmed preview."""
+    def kimai_log_timesheets(confirmation_code: str) -> KimaiTimesheetLogResponse:
+        """Write timesheets after their confirmation request is confirmed."""
         try:
-            return log_timesheets(client, config, confirmation_token)
+            return log_timesheets(client, config, confirmation_code)
         except (KimaiError, ValueError) as error:
             raise ToolError(str(error)) from error
 
     @mcp.tool(
         annotations=TOOL_ANNOTATIONS,
-        description=KIMAI_PREVIEW_TIMESHEET_UPDATE_DESCRIPTION,
+        description=KIMAI_REQUEST_TIMESHEET_UPDATE_CONFIRMATION_DESCRIPTION,
     )
-    def kimai_preview_timesheet_update(
+    def kimai_request_timesheet_update_confirmation(
         entry_id: int,
         date: str | None = None,
         begin: str | None = None,
@@ -280,10 +282,10 @@ def register_tools(mcp: MCPServer, client: KimaiClient, config: KimaiConfig) -> 
         project: str | None = None,
         activity: str | None = None,
         description: str | None = None,
-    ) -> KimaiTimesheetUpdatePreviewResponse:
-        """Preview an update to one timesheet without writing."""
+    ) -> KimaiTimesheetUpdateConfirmationResponse:
+        """Request confirmation for an update to one timesheet without writing."""
         try:
-            return preview_timesheet_update(
+            return request_timesheet_update_confirmation(
                 client,
                 config,
                 entry_id,
@@ -306,9 +308,9 @@ def register_tools(mcp: MCPServer, client: KimaiClient, config: KimaiConfig) -> 
         ),
         description=KIMAI_LOG_TIMESHEET_UPDATE_DESCRIPTION,
     )
-    def kimai_log_timesheet_update(confirmation_token: str) -> KimaiWrittenEntry:
+    def kimai_log_timesheet_update(confirmation_code: str) -> KimaiWrittenEntry:
         """Apply a confirmed timesheet update."""
         try:
-            return log_timesheet_update(client, config, confirmation_token)
+            return log_timesheet_update(client, config, confirmation_code)
         except (KimaiError, ValueError) as error:
             raise ToolError(str(error)) from error

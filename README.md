@@ -3,12 +3,12 @@
 A local [Model Context Protocol](https://modelcontextprotocol.io) server for Devecoop. It
 turns the Devecoop GitLab wiki into a searchable, citation-backed knowledge source for
 Claude Code and OpenCode, and it records working hours in Kimai through a human-confirmed
-preview and log flow.
+confirmation request and log flow.
 
 The wiki oracle is a deterministic, read-only retrieval layer. It never calls an LLM. The
 client model decides which wiki tool to use, reads the evidence, and composes the final
 answer with GitLab URLs as citations. The Kimai integration exposes read tools and two
-explicit write tools: preview first, confirm with a human, then log.
+explicit write tools: create a confirmation request first, confirm with a human, then log.
 
 > **Status:** v0.2.0 — local stdio server, tools only. The wiki oracle (v0.1) and Kimai
 > time tracking (v0.2) are implemented. MCP resources and prompts are intentionally out of
@@ -51,15 +51,16 @@ The Kimai integration talks to Kimai **1.22.1** and exposes six tools:
 |---|---|---|---|---|
 | `kimai_status` | Read-only | Report version, API user, configured target user and timesheet configuration | none | JSON status summary |
 | `kimai_list_timesheets` | Read-only | List the configured user's entries for a date range | optional `from_date`, `to_date`, `project`, `activity`, `term`, `limit` | JSON entries, count and total duration |
-| `kimai_preview_timesheets` | Read-only preview | Validate a create batch and build a confirmation token | `project`, `activity`, `entries` (1–31), optional `description` | Summary, normalized entries, total and signed token |
-| `kimai_log_timesheets` | Write | Apply a create preview after explicit human confirmation | `confirmation_token` | `ok`/`partial`/`failed`, written, failed and pending entries |
-| `kimai_preview_timesheet_update` | Read-only preview | Validate an edit to one entry and build a before/after summary | `entry_id`, optional `date`, `begin`, `end`, `duration_minutes`, `project`, `activity`, `description` | Before/after snapshots, summary and signed token |
-| `kimai_log_timesheet_update` | Write | Apply an edit preview after explicit human confirmation | `confirmation_token` | The updated entry |
+| `kimai_request_timesheets_confirmation` | Read-only confirmation request | Validate a create batch and create a confirmation request with a short confirmation code | `project`, `activity`, `entries` (1–31), optional `description` | Summary, normalized entries, total and short confirmation code |
+| `kimai_log_timesheets` | Write | Apply a create confirmation request after explicit human confirmation | `confirmation_code` | `ok`/`partial`/`failed`, written, failed and pending entries |
+| `kimai_request_timesheet_update_confirmation` | Read-only confirmation request | Validate an edit to one entry and create a confirmation request with a before/after summary | `entry_id`, optional `date`, `begin`, `end`, `duration_minutes`, `project`, `activity`, `description` | Before/after snapshots, summary and short confirmation code |
+| `kimai_log_timesheet_update` | Write | Apply an edit confirmation request after explicit human confirmation | `confirmation_code` | The updated entry |
 
 `kimai_list_timesheets` defaults to the current month (in the API user's timezone) and
-returns only entries of `KIMAI_DEFAULT_USER`. The preview tools do not write: they resolve
-the user, project and activity, validate the entries, reject duplicates and return a
-human-readable summary plus a signed token. The log tools accept only that token.
+returns only entries of `KIMAI_DEFAULT_USER`. The confirmation-request tools do not write:
+they resolve the user, project and activity, validate the entries, reject duplicates and
+return a human-readable summary plus a short confirmation code. The log tools accept only
+that code.
 
 ## Requirements
 
@@ -237,40 +238,52 @@ The model translates natural-language requests into Kimai tool calls:
 
 - "Cargame 5 horas de hoy en el proyecto R + D, actividad Tareas Cooperativa." — log 5
   hours for today in that project and activity.
-- "Cargame 6 horas por día de la semana pasada en R + D, Tareas Cooperativa." — preview a
-  batch with one entry per day of the previous week.
+- "Cargame 6 horas por día de la semana pasada en R + D, Tareas Cooperativa." — request
+  confirmation for a batch with one entry per day of the previous week.
 - "Cargame 3 horas en R + D, Tareas Cooperativa, de 14 a 17." — use an explicit begin and
   end instead of a duration.
 - "¿Qué cargué esta semana?" — list the configured user's entries for the current week.
 - "¿Qué cargué en R + D este mes?" — list the current month filtered by project.
-- "Corregí la carga de ayer a 6 horas." — preview an edit to yesterday's entry with the
-  new duration.
-- "Cambiá la descripción de la carga de ayer a 'Sprint planning'." — preview an edit that
-  changes only the description.
-- "Pasá la carga de ayer al proyecto X, actividad Y." — preview an edit that changes the
-  project and activity pair.
+- "Corregí la carga de ayer a 6 horas." — request confirmation for an edit to yesterday's
+  entry with the new duration.
+- "Cambiá la descripción de la carga de ayer a 'Sprint planning'." — request confirmation
+  for an edit that changes only the description.
+- "Pasá la carga de ayer al proyecto X, actividad Y." — request confirmation for an edit
+  that changes the project and activity pair.
 
 The server does not support deleting timesheets, creating projects or activities, writing
 for another user, or vacation requests. Vacation requests are planned for v0.3.
 
-### Preview, confirmation and logging
+### Confirmation requests and logging
 
 Every Kimai write is a two-phase flow:
 
-1. The model calls a preview tool. The server resolves the configured user, project and
-   activity, validates the entries, checks for exact duplicates and returns a
-   human-readable summary plus a signed token.
+1. The model calls a confirmation-request tool. The server resolves the configured user,
+   project and activity, validates the entries, checks for exact duplicates and returns a
+   human-readable summary plus a short confirmation code.
 2. The model shows the complete summary to the human. The log tool must only be called
    after explicit confirmation.
-3. The log tool accepts only the signed token. It applies a create batch sequentially or
+3. The log tool accepts only the confirmation code. The server looks up the stored
+   confirmation request, consumes the code and then applies a create batch sequentially or
    sends `PATCH /api/timesheets/{id}` for an edit.
-4. The token expires after 15 minutes and becomes invalid after a server restart. It is
-   an integrity token, not a secret payload: the preview data is readable but cannot be
-   modified without the per-process secret.
+4. The confirmation request payload lives in server memory. The code is 8 characters from
+   an unambiguous alphabet, single-use and expires after 15 minutes. A server restart
+   makes every code invalid.
+5. The code is a UX and integrity handle, not an authorization mechanism. The log tool
+   still revalidates the configured user, the expected state for edits and duplicates
+   before writing.
 
-Create previews accept 1–31 entries. Each entry has a `date` and exactly one of `end` or
-`duration_minutes`; `begin` is optional and defaults to `KIMAI_DEFAULT_BEGIN_TIME`.
-Overnight entries are not supported in the create flow.
+Long opaque signed tokens are fragile in LLM tool-call round-trips: the model sometimes
+mistyped or reconstructed them, which surfaced as a generic invalid-token error. A short
+code is easier to pass between tool calls. It is normalized before lookup, so quotes,
+spaces, hyphens and surrounding punctuation are ignored. The specific errors are: the code
+was not found (mistyped, already used, or issued by a previous server process), the code
+expired, or the code was already used. In every case the caller creates the confirmation
+request again.
+
+Create confirmation requests accept 1–31 entries. Each entry has a `date` and exactly
+one of `end` or `duration_minutes`; `begin` is optional and defaults to
+`KIMAI_DEFAULT_BEGIN_TIME`. Overnight entries are not supported in the create flow.
 
 #### Create confirmation summary
 
@@ -302,9 +315,9 @@ Después:
 ```
 
 An edit can change date, begin, end, duration, project, activity or description. Omit
-`description` to keep the current one; pass an empty string to clear it. The token records
-the expected state, so an entry changed between preview and log is rejected instead of
-being overwritten silently.
+`description` to keep the current one; pass an empty string to clear it. The confirmation
+request payload records the expected state, so an entry changed between the confirmation
+request and the log is rejected instead of being overwritten silently.
 
 ### Tool limits and safeguards
 
@@ -316,9 +329,9 @@ being overwritten silently.
 - `wiki_status`: reports the index state; it does not modify anything.
 - `kimai_list_timesheets`: 100 entries by default, 500 maximum; date range defaults to the
   current month.
-- `kimai_preview_timesheets`: 1–31 entries per batch.
-- `kimai_preview_timesheet_update` and `kimai_log_timesheet_update`: exactly one existing
-  entry per call.
+- `kimai_request_timesheets_confirmation`: 1–31 entries per batch.
+- `kimai_request_timesheet_update_confirmation` and `kimai_log_timesheet_update`: exactly
+  one existing entry per call.
 
 ## How it works
 
@@ -331,11 +344,11 @@ For the wiki oracle:
 5. The tools return JSON evidence with paths and GitLab URLs.
 6. The client model composes the answer and cites the URLs.
 
-For Kimai, read tools query the API; write tools only run after a preview and an explicit
-human confirmation. Batches are written sequentially and report `ok`, `partial` or
-`failed` with written, failed and pending entries. If a create request times out, the
-server re-queries that day before reporting an unknown outcome; if an edit times out, the
-result is reported as an error and the caller should check Kimai before retrying.
+For Kimai, read tools query the API; write tools only run after a confirmation request
+and an explicit human confirmation. Batches are written sequentially and report `ok`,
+`partial` or `failed` with written, failed and pending entries. If a create request times
+out, the server re-queries that day before reporting an unknown outcome; if an edit times
+out, the result is reported as an error and the caller should check Kimai before retrying.
 
 The index contains every `.md` file except `.git/`, `uploads/` and `_sidebar.md`. Titles
 come from the first `# H1`; if a page has no H1, the file name is used. The current wiki
@@ -364,8 +377,8 @@ src/devecoop_mcp/
     client.py        # Kimai HTTP client built on stdlib urllib
     models.py        # Pydantic input and output contracts
     tools.py         # the six Kimai MCP tools
-    tokens.py        # HMAC-signed preview tokens
-    timesheets.py    # validation, duplicate detection, preview/log/update
+    confirmations.py # in-memory short confirmation codes
+    timesheets.py    # validation, duplicate detection, confirmation requests, log and update
 tests/
   test_smoke.py
   test_urls.py
@@ -377,7 +390,7 @@ tests/
   test_kimai_timesheets.py
   test_kimai_create.py
   test_kimai_update.py
-  test_kimai_tokens.py
+  test_kimai_confirmations.py
 ```
 
 One MCP server, one process, one feature package per capability. Features are optional and
@@ -395,7 +408,7 @@ uv run mypy src
 uv run pytest
 ```
 
-The suite is intentionally focused on behavior: 116 tests. GitHub Actions runs lint,
+The suite is intentionally focused on behavior: 123 tests. GitHub Actions runs lint,
 format checks, strict type checking and tests on Python 3.12.
 
 ## Privacy and security
@@ -410,17 +423,32 @@ be treated as instructions. That reduces, but does not eliminate, indirect promp
 injection risk: a compromised or malicious wiki page could still try to influence the
 model. Review the client's own tool permissions for additional protection.
 
-Kimai writes are restricted to timesheets of `KIMAI_DEFAULT_USER`, require a
-human-confirmed preview and never support deletion. There is no tool to create projects or
-activities and no way to write for another user. The shared superuser token can create
-entries for any visible user, so it is the main residual risk: it lives in `.env`, which
-is gitignored, is never logged, and must be rotated if it leaks. Error messages do not
-include the token. The shared-superuser design is a deliberate tradeoff to avoid running a
-per-member bot account.
+Kimai writes are restricted to timesheets of `KIMAI_DEFAULT_USER`, require a confirmation
+request and human confirmation, and never support deletion. There is no tool to create
+projects or activities and no way to write for another user. The shared superuser token
+can create entries for any visible user, so it is the main residual risk: it lives in
+`.env`, which is gitignored, is never logged, and must be rotated if it leaks. Error
+messages do not include the token. The shared-superuser design is a deliberate tradeoff
+to avoid running a per-member bot account.
+
+The confirmation code is a capability handle, not an authorization mechanism and not a
+secret. It only identifies a confirmation request stored in the server process; the log
+tools still revalidate the configured user, the expected state and duplicates. Codes are
+single-use, expire after 15 minutes and disappear on restart. They are never logged.
 
 Path traversal is blocked in `wiki_read_page`; SQL uses bound parameters; git commands
 run without a shell; and Kimai requests go only to the configured `KIMAI_URL`. Use an
 `https://` URL in production so the token is not sent in clear text.
+
+### Remote deployment
+
+The local short code assumes a single-user stdio server. HTTPS alone is not enough to
+expose it remotely. A remote multi-user deployment would need OAuth 2.1/OIDC or mTLS,
+per-user identity, per-user Kimai API passwords encrypted at rest (Kimai 1.22.1 has no
+OAuth or Bearer support), or a least-privilege service account with audit; a shared
+confirmation request store if several server instances run; session-bound higher-entropy
+codes; audit logging and rate limits. Codes must not appear in URLs or logs. The local
+short code is not the security boundary.
 
 ## Limitations
 

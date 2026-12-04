@@ -1,23 +1,23 @@
-"""Preview and log Kimai timesheets with client-side duplicate detection."""
+"""Request confirmation for and log Kimai timesheets with client-side duplicate detection."""
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from devecoop_mcp.core.errors import KimaiError, KimaiUnavailableError
+from devecoop_mcp.kimai.confirmations import create_confirmation, take_confirmation
 from devecoop_mcp.kimai.models import (
+    KimaiConfirmationEntry,
     KimaiPendingEntry,
-    KimaiPreviewEntry,
+    KimaiTimesheetConfirmationResponse,
     KimaiTimesheetDraft,
     KimaiTimesheetEditSnapshot,
     KimaiTimesheetLogResponse,
-    KimaiTimesheetPreviewResponse,
-    KimaiTimesheetUpdatePreviewResponse,
+    KimaiTimesheetUpdateConfirmationResponse,
     KimaiWrittenEntry,
     kimai_user_summary,
 )
-from devecoop_mcp.kimai.tokens import create_token, read_token
 
 if TYPE_CHECKING:
     from devecoop_mcp.config import KimaiConfig
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 
 
 MAX_BATCH_ENTRIES = 31
-PREVIEW_TTL_SECONDS = 900
 
 
 class _NormalizedEntry(TypedDict):
@@ -235,7 +234,7 @@ def _load_existing(
     )
 
 
-def _token_payload(
+def _create_confirmation_payload(
     user_id: int,
     project_id: int,
     project_name: str,
@@ -244,7 +243,7 @@ def _token_payload(
     description: str | None,
     entries: list[_NormalizedEntry],
 ) -> dict[str, Any]:
-    """Build the signed payload that authorizes a create batch."""
+    """Build the payload stored by a create confirmation request."""
     return {
         "kind": "create",
         "user_id": user_id,
@@ -257,15 +256,15 @@ def _token_payload(
     }
 
 
-def preview_timesheets(
+def request_timesheets_confirmation(
     client: KimaiClient,
     config: KimaiConfig,
     project: str,
     activity: str,
     entries: list[KimaiTimesheetDraft],
     description: str | None = None,
-) -> KimaiTimesheetPreviewResponse:
-    """Validate a batch, detect duplicates and return a signed confirmation."""
+) -> KimaiTimesheetConfirmationResponse:
+    """Validate a batch, detect duplicates and create a confirmation request."""
     if not 1 <= len(entries) <= MAX_BATCH_ENTRIES:
         raise ValueError(f"entries must contain between 1 and {MAX_BATCH_ENTRIES} items")
 
@@ -325,8 +324,8 @@ def preview_timesheets(
         ordered_entries,
         total_minutes,
     )
-    token = create_token(
-        _token_payload(
+    code, expires_at = create_confirmation(
+        _create_confirmation_payload(
             user_id,
             project_id,
             project_name,
@@ -334,12 +333,10 @@ def preview_timesheets(
             activity_name,
             normalized_description,
             ordered_entries,
-        ),
-        ttl_seconds=PREVIEW_TTL_SECONDS,
+        )
     )
-    token_payload = read_token(token)
 
-    return KimaiTimesheetPreviewResponse(
+    return KimaiTimesheetConfirmationResponse(
         user=kimai_user_summary(user),
         project_id=project_id,
         project_name=project_name,
@@ -347,7 +344,7 @@ def preview_timesheets(
         activity_name=activity_name,
         description=normalized_description,
         entries=[
-            KimaiPreviewEntry(
+            KimaiConfirmationEntry(
                 date=entry["begin"][:10],
                 begin=entry["begin"],
                 end=entry["end"],
@@ -357,23 +354,23 @@ def preview_timesheets(
         ],
         total_duration_minutes=total_minutes,
         summary=summary,
-        confirmation_token=token,
-        expires_at=datetime.fromtimestamp(int(token_payload["exp"]), tz=UTC).isoformat(),
+        confirmation_code=code,
+        expires_at=expires_at,
     )
 
 
-def _read_token_entries(raw_entries: Any) -> list[KimaiPendingEntry]:
-    """Validate and map the entry list stored in a preview token."""
+def _read_confirmation_entries(raw_entries: Any) -> list[KimaiPendingEntry]:
+    """Validate and map the entry list stored in a confirmation request payload."""
     if not isinstance(raw_entries, list) or not raw_entries:
-        raise ValueError("Invalid preview token. Run the preview again.")
+        raise ValueError("Invalid confirmation data. Run the confirmation request again.")
     pending: list[KimaiPendingEntry] = []
     for raw_entry in raw_entries:
         if not isinstance(raw_entry, dict):
-            raise ValueError("Invalid preview token. Run the preview again.")
+            raise ValueError("Invalid confirmation data. Run the confirmation request again.")
         begin = raw_entry.get("begin")
         end = raw_entry.get("end")
         if not isinstance(begin, str) or not isinstance(end, str):
-            raise ValueError("Invalid preview token. Run the preview again.")
+            raise ValueError("Invalid confirmation data. Run the confirmation request again.")
         begin_datetime = datetime.fromisoformat(begin)
         end_datetime = datetime.fromisoformat(end)
         pending.append(
@@ -431,17 +428,20 @@ def _recover_created_entry(
 def log_timesheets(
     client: KimaiClient,
     config: KimaiConfig,
-    confirmation_token: str,
+    confirmation_code: str,
 ) -> KimaiTimesheetLogResponse:
-    """Write the entries authorized by a preview token, sequentially."""
-    payload = read_token(confirmation_token)
+    """Write entries after their create confirmation request is confirmed, sequentially."""
+    payload = take_confirmation(confirmation_code)
     if payload.get("kind") != "create" or payload.get("v") != 1:
-        raise ValueError("Unsupported preview token. Run the preview again.")
+        raise ValueError("Unsupported confirmation request. Run the confirmation request again.")
 
     user = client.resolve_user(config.default_user)
     user_id = int(user["id"])
     if payload.get("user_id") != user_id:
-        raise ValueError("The preview was created for a different user. Run the preview again.")
+        raise ValueError(
+            "The confirmation request was created for a different user. "
+            "Run the confirmation request again."
+        )
 
     project_id = int(payload["project_id"])
     project_name = str(payload["project_name"])
@@ -449,9 +449,9 @@ def log_timesheets(
     activity_name = str(payload["activity_name"])
     raw_description = payload.get("description")
     if raw_description is not None and not isinstance(raw_description, str):
-        raise ValueError("Invalid preview token. Run the preview again.")
+        raise ValueError("Invalid confirmation data. Run the confirmation request again.")
     description = _normalize_description(raw_description)
-    pending_entries = _read_token_entries(payload.get("entries"))
+    pending_entries = _read_confirmation_entries(payload.get("entries"))
 
     begin_date = min(datetime.fromisoformat(entry.begin).date() for entry in pending_entries)
     end_date = max(datetime.fromisoformat(entry.end).date() for entry in pending_entries)
@@ -531,7 +531,7 @@ def log_timesheets(
     )
 
 
-def preview_timesheet_update(
+def request_timesheet_update_confirmation(
     client: KimaiClient,
     config: KimaiConfig,
     entry_id: int,
@@ -542,8 +542,8 @@ def preview_timesheet_update(
     project: str | None = None,
     activity: str | None = None,
     description: str | None = None,
-) -> KimaiTimesheetUpdatePreviewResponse:
-    """Validate an update and return before/after snapshots with a signed token."""
+) -> KimaiTimesheetUpdateConfirmationResponse:
+    """Validate an update and create a confirmation request with before/after snapshots."""
     if end is not None and duration_minutes is not None:
         raise ValueError("Provide either end or duration_minutes, not both")
     requested_date = _parse_date(date) if date is not None else None
@@ -664,7 +664,7 @@ def preview_timesheet_update(
         description=new_description,
     )
 
-    token = create_token(
+    code, expires_at = create_confirmation(
         {
             "kind": "update",
             "user_id": user_id,
@@ -685,36 +685,37 @@ def preview_timesheet_update(
                 "activity_id": new_activity_id,
                 "description": new_description,
             },
-        },
-        ttl_seconds=PREVIEW_TTL_SECONDS,
+        }
     )
-    token_payload = read_token(token)
 
-    return KimaiTimesheetUpdatePreviewResponse(
+    return KimaiTimesheetUpdateConfirmationResponse(
         entry_id=entry_id,
         user=kimai_user_summary(user),
         before=before,
         after=after,
         summary=_build_update_summary(entry_id, user, before, after),
-        confirmation_token=token,
-        expires_at=datetime.fromtimestamp(int(token_payload["exp"]), tz=UTC).isoformat(),
+        confirmation_code=code,
+        expires_at=expires_at,
     )
 
 
 def log_timesheet_update(
     client: KimaiClient,
     config: KimaiConfig,
-    confirmation_token: str,
+    confirmation_code: str,
 ) -> KimaiWrittenEntry:
-    """Apply the update authorized by a confirmed preview token."""
-    payload = read_token(confirmation_token)
+    """Apply an update after its confirmation request is confirmed."""
+    payload = take_confirmation(confirmation_code)
     if payload.get("kind") != "update" or payload.get("v") != 1:
-        raise ValueError("Unsupported preview token. Run the preview again.")
+        raise ValueError("Unsupported confirmation request. Run the confirmation request again.")
 
     user = client.resolve_user(config.default_user)
     user_id = int(user["id"])
     if payload.get("user_id") != user_id:
-        raise ValueError("The preview was created for a different user. Run the preview again.")
+        raise ValueError(
+            "The confirmation request was created for a different user. "
+            "Run the confirmation request again."
+        )
 
     entry_id = int(payload["entry_id"])
     project_name = str(payload["project_name"])
@@ -722,7 +723,7 @@ def log_timesheet_update(
     raw_expected = payload.get("expected")
     raw_changes = payload.get("changes")
     if not isinstance(raw_expected, dict) or not isinstance(raw_changes, dict):
-        raise ValueError("Invalid preview token. Run the preview again.")
+        raise ValueError("Invalid confirmation data. Run the confirmation request again.")
     expected: dict[str, Any] = raw_expected
     changes: dict[str, Any] = raw_changes
 
@@ -743,7 +744,9 @@ def log_timesheet_update(
         or current_activity_id != expected.get("activity_id")
         or current_description != expected.get("description")
     ):
-        raise ValueError("The entry changed since the preview. Run the preview again.")
+        raise ValueError(
+            "The entry changed since the confirmation request. Run the confirmation request again."
+        )
 
     new_begin_local = str(changes["begin"])
     new_end_local = str(changes["end"])
@@ -751,7 +754,7 @@ def log_timesheet_update(
     new_activity_id = int(changes["activity_id"])
     raw_new_description = changes.get("description")
     if raw_new_description is not None and not isinstance(raw_new_description, str):
-        raise ValueError("Invalid preview token. Run the preview again.")
+        raise ValueError("Invalid confirmation data. Run the confirmation request again.")
     new_description = _normalize_description(raw_new_description)
 
     new_begin_date = date.fromisoformat(new_begin_local[:10])
