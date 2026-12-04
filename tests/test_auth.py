@@ -121,6 +121,13 @@ def test_settings_use_public_url_override() -> None:
     assert settings.effective_public_url() == "https://mcp.example.com/mcp"
 
 
+def test_settings_reject_public_url_without_scheme() -> None:
+    settings = Settings(http_public_url="mcp.example.com/mcp")
+
+    with pytest.raises(ConfigurationError, match="DEVECOOP_HTTP_PUBLIC_URL"):
+        settings.effective_public_url()
+
+
 def test_http_transport_requires_api_keys(tmp_path: Path) -> None:
     settings = Settings(wiki_path=tmp_path, api_keys=[])
 

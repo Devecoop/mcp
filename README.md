@@ -103,7 +103,7 @@ DEVECOOP_API_KEYS=
 | `DEVECOOP_HTTP_HOST` | No | `127.0.0.1` | HTTP bind host. Use `0.0.0.0` inside a container. |
 | `DEVECOOP_HTTP_PORT` | No | `8000` | HTTP bind port. |
 | `DEVECOOP_HTTP_PATH` | No | `/mcp` | HTTP endpoint path. |
-| `DEVECOOP_HTTP_PUBLIC_URL` | Behind a proxy | derived | Public URL of the MCP endpoint, for example `https://mcp.example.com/mcp`. |
+| `DEVECOOP_HTTP_PUBLIC_URL` | Behind a proxy | derived | Absolute public URL of the MCP endpoint, including the scheme, for example `https://mcp.example.com/mcp`. |
 | `DEVECOOP_API_KEYS` | For HTTP | — | Comma-separated API keys accepted as bearer tokens. |
 
 `.env` is loaded automatically for local development and is gitignored. In MCP client

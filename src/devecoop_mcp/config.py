@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -121,9 +122,22 @@ class Settings(BaseSettings):
         return self.api_keys
 
     def effective_public_url(self) -> str:
-        """Return the public URL of the MCP endpoint used as the bearer-token resource."""
+        """Return the public URL of the MCP endpoint used as the bearer-token resource.
+
+        Raises:
+            ConfigurationError: If ``DEVECOOP_HTTP_PUBLIC_URL`` is set but is not
+                an absolute HTTP(S) URL, for example when the scheme is missing.
+        """
         if self.http_public_url is not None:
-            return self.http_public_url.rstrip("/")
+            public_url = self.http_public_url.rstrip("/")
+            parts = urlsplit(public_url)
+            if parts.scheme not in {"http", "https"} or not parts.netloc:
+                raise ConfigurationError(
+                    f"DEVECOOP_HTTP_PUBLIC_URL must be an absolute HTTP(S) URL, got "
+                    f"{public_url!r}. Include the scheme and host, for example "
+                    "'https://mcp.example.com/mcp'."
+                )
+            return public_url
 
         host = self.http_host
         if host in {"0.0.0.0", "::", "[::]"}:
