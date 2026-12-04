@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import sys
+from typing import Literal
 
+from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 
 from devecoop_mcp import __version__
+from devecoop_mcp.auth import build_auth
 from devecoop_mcp.config import Settings
 from devecoop_mcp.core.errors import ConfigurationError
 from devecoop_mcp.core.logging import configure_logging
 from devecoop_mcp.wiki import register_wiki
 
 SERVER_NAME = "devecoop"
+Transport = Literal["stdio", "http"]
 
 INSTRUCTIONS = (
     "Devecoop knowledge server. Use the wiki tools to search and read the "
@@ -31,25 +36,50 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             from the environment and ``.env``.
     """
     resolved = settings if settings is not None else Settings()
-    server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, version=__version__)
+    token_verifier: TokenVerifier | None = None
+    auth: AuthSettings | None = None
+    if resolved.api_keys:
+        token_verifier, auth = build_auth(resolved)
+
+    server = MCPServer(
+        SERVER_NAME,
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        token_verifier=token_verifier,
+        auth=auth,
+    )
     register_wiki(server, resolved)
     return server
 
 
-def run_server(settings: Settings | None = None) -> None:
-    """Validate configuration and run the server over stdio.
+def run_server(settings: Settings | None = None, transport: Transport = "stdio") -> None:
+    """Validate configuration and run the server.
 
     Args:
         settings: Optional pre-built settings, mainly for tests. When omitted,
             settings are loaded from the environment and ``.env``.
+        transport: ``"stdio"`` for a local single-user server or ``"http"`` for
+            the Streamable HTTP transport with bearer API keys.
 
     Raises:
-        ConfigurationError: If ``WIKI_PATH`` is not configured.
+        ConfigurationError: If ``WIKI_PATH`` is not configured, or if the HTTP
+            transport has no API keys.
         ValueError: If the configured log level is invalid.
     """
     resolved = settings if settings is not None else Settings()
     resolved.require_wiki_path()
     configure_logging(resolved.log_level)
+
+    if transport == "http":
+        resolved.require_api_keys()
+        create_server(resolved).run(
+            transport="streamable-http",
+            host=resolved.http_host,
+            port=resolved.http_port,
+            streamable_http_path=resolved.http_path,
+        )
+        return
+
     create_server(resolved).run(transport="stdio")
 
 

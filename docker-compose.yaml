@@ -1,0 +1,29 @@
+services:
+  devecoop:
+    build:
+      context: .
+    image: devecoop-mcp:latest
+    env_file:
+      - .env
+    environment:
+      WIKI_PATH: /data/wiki
+      WIKI_INDEX_PATH: /data/cache/wiki_index.sqlite3
+      DEVECOOP_HTTP_HOST: 0.0.0.0
+      DEVECOOP_HTTP_PORT: "8000"
+      DEVECOOP_HTTP_PATH: /mcp
+    expose:
+      - "8000"
+    volumes:
+      - "${WIKI_HOST_PATH:-/srv/deploy/wiki.wiki}:/data/wiki:ro"
+      - "cache:/data/cache"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.cache
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cache:
+    name: devecoop-mcp-cache

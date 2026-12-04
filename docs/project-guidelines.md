@@ -65,12 +65,15 @@ Un servidor MCP local, instalable por cualquier socio, que permita preguntar en 
 ### 3.2 En alcance
 
 - Servidor MCP local por **stdio**, single-user.
+- Transporte **Streamable HTTP** opcional para despliegue compartido, autenticado con API keys estáticas enviadas como bearer tokens.
 - Búsqueda full-text sobre un clon local de la wiki de GitLab.
 - Lectura de páginas Markdown.
 - Listado de páginas por prefijo.
 - Estado del índice y del clon.
 - Respuestas con snippet, path relativo y URL de GitLab.
 - Comando `refresh` para `git pull --ff-only` + reconstrucción del índice.
+- Comando `keygen` para generar API keys.
+- Imagen Docker y `docker-compose.yaml` de producción.
 - Tools MCP (solo tools).
 - Tests mínimos y CI en GitHub Actions.
 - README en inglés y documentación de conceptos MCP en español.
@@ -80,7 +83,7 @@ Un servidor MCP local, instalable por cualquier socio, que permita preguntar en 
 - Kimai, Gmail, Google Calendar y el protocolo de vacaciones (v0.2 y v0.3).
 - MCP resources y prompts: la v0.1 expone solo tools.
 - Síntesis con un LLM dentro del servidor.
-- Transporte HTTP remoto, OAuth o multiusuario.
+- OAuth y gestión de identidades; las API keys son estáticas y se administran por configuración.
 - Búsqueda en la historia de Git (solo checkout actual).
 - Auto-pull, cron o daemon dentro del servidor.
 - Escritura en la wiki.
@@ -279,14 +282,23 @@ Variables de entorno:
 
 | Variable | Obligatoria | Default | Descripción |
 |---|---|---|---|
-| `WIKI_PATH` | Sí | — | Ruta absoluta al clon local de la wiki |
+| `WIKI_PATH` | Sí | — | Ruta absoluta al clon local de la wiki (o path interno del contenedor en Docker) |
 | `WIKI_INDEX_PATH` | No | `.cache/wiki_index.sqlite3` | Ruta del índice SQLite |
 | `WIKI_BASE_URL` | No | derivada del remote | Base URL de GitLab para citas |
 | `LOG_LEVEL` | No | `INFO` | Nivel de logging |
+| `WIKI_HOST_PATH` | Solo Compose | `/srv/deploy/wiki.wiki` | Ruta del clon en el host, montada read-only en `/data/wiki` |
+| `DEVECOOP_HTTP_HOST` | No | `127.0.0.1` | Host de bind del transporte HTTP |
+| `DEVECOOP_HTTP_PORT` | No | `8000` | Puerto de bind del transporte HTTP |
+| `DEVECOOP_HTTP_PATH` | No | `/mcp` | Path del endpoint MCP |
+| `DEVECOOP_HTTP_PUBLIC_URL` | Detrás de proxy | derivada | URL pública del endpoint MCP |
+| `DEVECOOP_API_KEYS` | Sí para HTTP | — | API keys separadas por coma, aceptadas como bearer tokens |
 
 - `.env` se carga automáticamente para desarrollo local.
+- En Docker Compose, `WIKI_HOST_PATH` es el path del clon en el host y `WIKI_PATH` es el path interno `/data/wiki`; no son intercambiables.
 - En Claude Code y OpenCode, `WIKI_PATH` se pasa explícito en la configuración del cliente. El `.env` no es la única fuente de verdad.
 - Si falta `WIKI_PATH`, el servidor falla con un mensaje que indica qué variable configurar.
+- El transporte HTTP falla al arrancar si `DEVECOOP_API_KEYS` está vacío.
+- Las keys viajan como `Authorization: Bearer <key>`; el servidor no las expone en logs y usa `client_id` derivado de un hash para identificar al cliente.
 - `.env` está en `.gitignore`; `.env.example` tiene un placeholder de path absoluto, porque cada usuario clona la wiki donde quiere.
 
 ### 4.8 CLI
@@ -294,22 +306,26 @@ Variables de entorno:
 | Comando | Qué hace |
 |---|---|
 | `devecoop-mcp` | Corre el servidor MCP por stdio |
+| `devecoop-mcp serve --transport http` | Corre el servidor MCP por Streamable HTTP |
 | `devecoop-mcp refresh` | `git pull --ff-only` en la wiki + reconstrucción atómica del índice |
+| `devecoop-mcp index` | Reconstruye el índice desde el clon local sin hacer red |
 | `devecoop-mcp status` | Muestra path, cantidad de páginas, commit y última indexación |
+| `devecoop-mcp keygen` | Genera una API key aleatoria para el transporte HTTP |
 | `devecoop-mcp --version` | Muestra la versión |
 
-`refresh` es el único comando que hace red y escribe. Si el `git pull` falla (por ejemplo, por cambios locales), aborta sin tocar el índice.
+`refresh` es el único comando que hace red. Si el `git pull` falla (por ejemplo, por cambios locales), aborta sin tocar el índice. Tanto `refresh` como `index` escriben el índice en un archivo temporal y lo reemplazan de forma atómica.
 
-El servidor no reconstruye el índice automáticamente. Si el índice no existe, falla con: `Index not found. Run 'devecoop-mcp refresh' first.`
+En modo local, el servidor no reconstruye el índice automáticamente. Si el índice no existe, falla con: `Index not found. Run 'devecoop-mcp refresh' first.` En Docker, el entrypoint construye el índice con `devecoop-mcp index` solo cuando el volumen de cache está vacío; no vuelve a construirlo en cada arranque.
 
 ### 4.9 Arquitectura
 
 ```text
 src/devecoop_mcp/
   __init__.py
-  server.py          # MCPServer("devecoop") + registro de features
-  cli.py             # serve / refresh / status
+  server.py          # MCPServer("devecoop"), selección de transporte y registro de features
+  cli.py             # serve / refresh / index / status / keygen
   config.py          # Settings y carga de .env
+  auth.py            # API keys estáticas como bearer tokens (TokenVerifier + AuthSettings)
   core/
     errors.py
     logging.py
@@ -326,6 +342,10 @@ tests/
   test_path_safety.py
   test_index.py
   test_protocol_smoke.py
+  test_auth.py
+Dockerfile           # imagen de producción basada en uv (una sola etapa)
+docker-entrypoint.sh # construye el índice si el volumen de cache está vacío
+docker-compose.yaml  # despliegue de producción con Docker Compose
 ```
 
 Un solo servidor MCP. Cada feature futura (`kimai/`, `vacations/`) se registra desde `server.py` y reutiliza lo que necesite.
@@ -335,9 +355,13 @@ Un solo servidor MCP. Cada feature futura (`kimai/`, `vacations/`) se registra d
 - **Path traversal:** `wiki_read_page` resuelve la ruta y verifica que siga dentro de `WIKI_PATH`. Se rechazan paths absolutos, `..`, symlinks que escapan y archivos que no sean `.md`.
 - **Sin escritura:** el servidor no modifica la wiki ni servicios externos.
 - **Sin red en `serve`:** el servidor solo lee el filesystem y el índice.
-- **Refresh controlado:** `refresh` hace `git pull --ff-only` y reconstruye el índice en un archivo temporal, luego lo reemplaza de forma atómica.
-- **Datos sensibles:** la wiki contiene información interna (fiscal, licencias, strikes, salud). El servidor es local, pero los snippets que devuelven las tools viajan al proveedor del modelo del cliente (Claude Code u OpenCode). Para v0.1 se acepta ese riesgo y se documenta; no hay exclusiones por defecto. Si el equipo define una política de datos, se agrega `WIKI_EXCLUDE_PATHS` en una versión futura.
-- **Secretos:** `.env` no se commitea. No hay tokens en la v0.1.
+- **Refresh controlado:** `refresh` hace `git pull --ff-only` y reconstruye el índice en un archivo temporal, luego lo reemplaza de forma atómica. `index` hace lo mismo sin red.
+- **Volumen de cache:** en Docker el índice vive en el volumen nombrado `devecoop-mcp-cache`, que el contenedor puede escribir para reconstruirlo. La wiki se monta en solo lectura.
+- **Autenticación HTTP:** el transporte HTTP exige `Authorization: Bearer <api-key>`. Las keys se comparan en tiempo constante y no se registran en logs.
+- **TLS:** el bearer token viaja en el header, así que el endpoint debe publicarse detrás de HTTPS (proxy inverso o balanceador) fuera de una red confiable.
+- **Rotación:** para revocar una key se quita de `DEVECOOP_API_KEYS` y se reinicia el proceso. La gestión por archivo/DB con hashes y metadata es una evolución posible, no parte de la v0.1.
+- **Datos sensibles:** la wiki contiene información interna (fiscal, licencias, strikes, salud). El transporte HTTP expone los mismos snippets a todo cliente con una key válida. Para v0.1 se acepta ese riesgo y se documenta; no hay exclusiones por defecto. Si el equipo define una política de datos, se agrega `WIKI_EXCLUDE_PATHS` en una versión futura.
+- **Secretos:** `.env` no se commitea. Las API keys se generan con `devecoop-mcp keygen` y se distribuyen una por cliente.
 
 ---
 
