@@ -21,8 +21,6 @@ services:
     tmpfs:
       - /tmp
       - /app/.cache
-    security_opt:
-      - no-new-privileges:true
 
 volumes:
   cache:
