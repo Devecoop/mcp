@@ -188,6 +188,7 @@ class KimaiTimesheetLogResponse(BaseModel):
         description="Entries after the failed entry that were not attempted."
     )
     error: str | None = Field(default=None, description="Failure explanation, when applicable.")
+    summary: str = Field(description="Human-readable result summary.")
 
 
 class KimaiTimesheetEditSnapshot(BaseModel):

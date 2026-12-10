@@ -63,6 +63,51 @@ def _format_hours(minutes: int) -> str:
     return f"{remainder} min"
 
 
+def _format_day(begin: str) -> str:
+    """Format an ISO begin string as DD/MM/YYYY."""
+    return f"{begin[8:10]}/{begin[5:7]}/{begin[0:4]}"
+
+
+_STATUS_EMOJI: dict[str, str] = {"ok": "✅", "partial": "⚠️", "failed": "❌"}
+
+
+def _build_log_summary(
+    status: Literal["ok", "partial", "failed"],
+    written: list[KimaiWrittenEntry],
+    failed_entry: KimaiPendingEntry | None,
+    pending: list[KimaiPendingEntry],
+    project_name: str,
+    activity_name: str,
+    error: str | None,
+) -> str:
+    """Build the deterministic, human-readable result summary for a create log."""
+    lines = [f"Carga en Kimai {_STATUS_EMOJI[status]}"]
+    for entry in written:
+        marker = "" if status == "ok" else "✅ "
+        lines.append(
+            f"- {marker}{_format_day(entry.begin)} · {project_name} / {activity_name} · "
+            f"{_format_hours(entry.duration_minutes)}"
+        )
+    if failed_entry is not None:
+        reason = f" -> {error}" if error else ""
+        lines.append(
+            f"- ❌ {_format_day(failed_entry.begin)} · {project_name} / {activity_name} · "
+            f"{_format_hours(failed_entry.duration_minutes)}{reason}"
+        )
+    elif status == "failed" and error:
+        lines.append(f"-> {error}")
+    if pending:
+        lines.append("Pendientes:")
+        for pending_entry in pending:
+            lines.append(
+                f"- {_format_day(pending_entry.begin)} · {project_name} / {activity_name} · "
+                f"{_format_hours(pending_entry.duration_minutes)}"
+            )
+    if written:
+        lines.append(f"Total: {_format_hours(sum(entry.duration_minutes for entry in written))}")
+    return "\n".join(lines)
+
+
 def _normalize_description(value: str | None) -> str | None:
     """Strip a description and turn blank values into ``None``."""
     if value is None:
@@ -522,12 +567,16 @@ def log_timesheets(
     else:
         status = "failed"
 
+    summary = _build_log_summary(
+        status, written, failed_entry, pending, project_name, activity_name, error_message
+    )
     return KimaiTimesheetLogResponse(
         status=status,
         written=written,
         failed_entry=failed_entry,
         pending=pending,
         error=error_message,
+        summary=summary,
     )
 
 

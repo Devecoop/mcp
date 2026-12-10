@@ -384,6 +384,11 @@ def test_log_writes_all_entries_and_payload_fields() -> None:
     assert response.pending == []
     assert response.error is None
 
+    assert response.summary.startswith("Carga en Kimai ✅")
+    assert "- 19/11/2026 · Internal Tools / Development · 5 h" in response.summary
+    assert "- 20/11/2026 · Internal Tools / Development · 3 h" in response.summary
+    assert "Total: 8 h" in response.summary
+
     assert len(fake.post_payloads) == 2
     for payload in fake.post_payloads:
         assert payload["user"] == 7
@@ -479,6 +484,9 @@ def test_log_reports_partial_failure() -> None:
     assert [entry.begin for entry in response.pending] == ["2026-11-21T09:00:00"]
     assert response.error is not None
     assert "Invalid entry" in response.error
+    assert "Carga en Kimai ⚠️" in response.summary
+    assert "❌" in response.summary
+    assert "Invalid entry" in response.summary
     assert len(fake.post_payloads) == 2
 
 
@@ -515,6 +523,7 @@ def test_log_reports_unknown_outcome_when_timeout_entry_is_missing() -> None:
     assert response.error is not None
     assert "unknown" in response.error
     assert "Check Kimai" in response.error
+    assert "Carga en Kimai ❌" in response.summary
 
 
 async def test_write_tools_are_registered_when_configured() -> None:
