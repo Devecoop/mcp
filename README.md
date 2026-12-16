@@ -1,18 +1,24 @@
+docker run -d --name devecoop-mcp --restart unless-stopped -p 8000:8000 --env-file .env -v "/home/fedeg/workspace/devecoop/devecoop/wiki.wiki:/data/wiki:ro" mcp
+
+deepseek v4 pro - bueno sion el flash
+mark pokok
+
 # Devecoop MCP
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server for Devecoop. It
 turns the Devecoop GitLab wiki into a searchable, citation-backed knowledge source for
 Claude Code and OpenCode, and it records working hours in Kimai through a human-confirmed
-confirmation request and log flow.
+confirmation request and log flow. It can run locally over stdio or as a shared
+Streamable HTTP deployment authenticated with bearer API keys.
 
 The wiki oracle is a deterministic, read-only retrieval layer. It never calls an LLM. The
 client model decides which wiki tool to use, reads the evidence, and composes the final
 answer with GitLab URLs as citations. The Kimai integration exposes read tools and two
 explicit write tools: create a confirmation request first, confirm with a human, then log.
 
-> **Status:** v0.2.0 — local stdio server, tools only. The wiki oracle (v0.1) and Kimai
-> time tracking (v0.2) are implemented. MCP resources and prompts are intentionally out of
-> scope.
+> **Status:** v0.2.0 — tools only. The wiki oracle (v0.1), Kimai time tracking (v0.2),
+> the Streamable HTTP transport and the Docker deployment are implemented. MCP resources
+> and prompts are intentionally out of scope.
 
 ## Quick start
 
@@ -62,6 +68,10 @@ they resolve the user, project and activity, validate the entries, reject duplic
 return a human-readable summary plus a short confirmation code. The log tools accept only
 that code.
 
+The server also supports an optional Streamable HTTP transport authenticated with bearer
+API keys, and a Docker-based production deployment. See [Run over HTTP](#run-over-http)
+and [Run with Docker](#run-with-docker).
+
 ## Requirements
 
 - Python **3.12**
@@ -69,6 +79,7 @@ that code.
 - Git and access to the Devecoop GitLab wiki, for the wiki oracle
 - Network access and API credentials for the Devecoop Kimai instance, for time tracking
 - Claude Code or OpenCode as the MCP client
+- Docker and Docker Compose for the container deployment (optional)
 
 ## Installation
 
@@ -111,11 +122,17 @@ KIMAI_DEFAULT_USER=your-kimai-username
 KIMAI_DEFAULT_BEGIN_TIME=09:00
 
 LOG_LEVEL=INFO
+
+DEVECOOP_HTTP_HOST=127.0.0.1
+DEVECOOP_HTTP_PORT=8000
+DEVECOOP_HTTP_PATH=/mcp
+DEVECOOP_HTTP_PUBLIC_URL=
+DEVECOOP_API_KEYS=
 ```
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `WIKI_PATH` | For the wiki oracle | — | Absolute path to the local wiki clone. |
+| `WIKI_PATH` | For the wiki oracle | — | Absolute path to the local wiki clone (or the container path in Docker). |
 | `WIKI_INDEX_PATH` | No | `.cache/wiki_index.sqlite3` | SQLite index path. |
 | `WIKI_BASE_URL` | No | derived from the Git remote | Base URL used to build citation links. |
 | `KIMAI_URL` | For Kimai | — | Kimai base URL, without the `/api` suffix. |
@@ -124,6 +141,12 @@ LOG_LEVEL=INFO
 | `KIMAI_DEFAULT_USER` | For Kimai | — | Kimai username or numeric ID the installation acts for. |
 | `KIMAI_DEFAULT_BEGIN_TIME` | No | `09:00` | Default begin time for new entries, in 24-hour `HH:MM`. |
 | `LOG_LEVEL` | No | `INFO` | Log level. Logs go to stderr. |
+| `WIKI_HOST_PATH` | Compose only | `/srv/deploy/wiki.wiki` | Host path of the wiki clone, bind-mounted at `/data/wiki`. |
+| `DEVECOOP_HTTP_HOST` | No | `127.0.0.1` | HTTP bind host. Use `0.0.0.0` inside a container. |
+| `DEVECOOP_HTTP_PORT` | No | `8000` | HTTP bind port. |
+| `DEVECOOP_HTTP_PATH` | No | `/mcp` | HTTP endpoint path. |
+| `DEVECOOP_HTTP_PUBLIC_URL` | Behind a proxy | derived | Absolute public URL of the MCP endpoint, including the scheme, for example `https://mcp.example.com/mcp`. |
+| `DEVECOOP_API_KEYS` | For HTTP | — | Comma-separated API keys accepted as bearer tokens. |
 
 A feature is enabled when all of its required variables are set. Incomplete Kimai
 configuration fails at startup with the list of missing variables. A Kimai-only
@@ -160,6 +183,13 @@ uv run devecoop-mcp refresh
 `refresh` runs `git pull --ff-only` in the wiki clone and rebuilds the index atomically.
 If the pull fails, for example because of local changes, the command aborts and leaves
 the existing index untouched. The server never rebuilds the index by itself.
+
+`index` rebuilds from the local clone without touching the network. Use it when the
+clone is already up to date, for example after pulling on the host:
+
+```bash
+uv run devecoop-mcp index
+```
 
 Check the current state:
 
@@ -216,6 +246,187 @@ child process and keeps the old one until then. Verify with `opencode mcp list`.
 The recommended setup is a local checkout with `uv run --directory`. `uvx` is possible
 but requires an explicit `WIKI_INDEX_PATH` so the index does not depend on the current
 working directory.
+
+## Run over HTTP
+
+The HTTP transport is the [Streamable HTTP](https://modelcontextprotocol.io/specification)
+transport. It is meant for a shared deployment where several clients connect to one
+server. Authentication uses static API keys sent as bearer tokens.
+
+Generate one key per client and keep the generated value out of the repository:
+
+```bash
+uv run devecoop-mcp keygen
+```
+
+Add the keys to `.env` as a comma-separated list and set the public URL of the
+endpoint:
+
+```dotenv
+DEVECOOP_API_KEYS=key-for-alice,key-for-bob
+DEVECOOP_HTTP_HOST=0.0.0.0
+DEVECOOP_HTTP_PORT=8000
+DEVECOOP_HTTP_PUBLIC_URL=https://mcp.example.com/mcp
+```
+
+Start the server:
+
+```bash
+uv run devecoop-mcp serve --transport http
+```
+
+The endpoint is `http://<host>:<port>/mcp`. Clients must send the key in the
+`Authorization` header:
+
+```http
+Authorization: Bearer <key>
+```
+
+Claude Code:
+
+```bash
+claude mcp add --transport http devecoop https://mcp.example.com/mcp \
+  --header "Authorization: Bearer <key>"
+```
+
+OpenCode:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "devecoop": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "headers": {
+          "Authorization": "Bearer <key>"
+        }
+      }
+    }
+  }
+}
+```
+
+The HTTP transport refuses to start without `DEVECOOP_API_KEYS`. The server binds to
+`127.0.0.1` by default; use `--host 0.0.0.0` or `DEVECOOP_HTTP_HOST=0.0.0.0` to accept
+connections from another machine or container. Always put the endpoint behind TLS
+before exposing it outside a trusted network, because bearer keys travel in the
+request headers.
+
+## Run with Docker
+
+The image serves the HTTP transport. It is a single-stage image based on
+`ghcr.io/astral-sh/uv`, so `uv` and the project virtualenv stay available inside the
+container. The wiki clone is a host bind mount read-only; the SQLite index lives in a
+Docker named volume (`devecoop-mcp-cache`), so Docker manages it instead of the host
+filesystem. Build the image once:
+
+```bash
+docker build -t devecoop-mcp .
+```
+
+The container reads the wiki from `/data/wiki` and the index from
+`/data/cache/wiki_index.sqlite3`. On first start, if the cache volume is empty, the
+entrypoint builds the index from the mounted wiki before serving.
+
+### Docker Compose
+
+`docker-compose.yaml` is the production-oriented deployment. It reads `.env`, mounts
+the wiki clone read-only, exposes port `8000` to the Compose network, and keeps the
+index in the named volume `devecoop-mcp-cache`:
+
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs -f
+```
+
+The compose file uses `WIKI_HOST_PATH` as the host path of the wiki clone; it
+defaults to `/srv/deploy/wiki.wiki`. Set it to `../wiki.wiki` for a local checkout.
+`WIKI_PATH` is the path inside the container and is already set to `/data/wiki` by
+the compose file. Set `DEVECOOP_HTTP_PUBLIC_URL` to the URL clients will use; it is
+required behind a reverse proxy.
+
+### Single container
+
+The same image runs without Compose and uses the same volume name:
+
+```bash
+docker run -d --name devecoop-mcp \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  --read-only \
+  --tmpfs /tmp \
+  --tmpfs /app/.cache \
+  --security-opt no-new-privileges \
+  --env-file .env \
+  -e WIKI_PATH=/data/wiki \
+  -e WIKI_INDEX_PATH=/data/cache/wiki_index.sqlite3 \
+  -e DEVECOOP_HTTP_HOST=0.0.0.0 \
+  -e DEVECOOP_HTTP_PUBLIC_URL=http://localhost:8000/mcp \
+  -v "${WIKI_HOST_PATH:-../wiki.wiki}:/data/wiki:ro" \
+  -v devecoop-mcp-cache:/data/cache \
+  devecoop-mcp
+```
+
+Both deployments need a wiki clone and at least one key in `DEVECOOP_API_KEYS`. The
+index is built automatically inside the cache volume the first time the container
+starts with an empty volume.
+
+### Run commands in the container
+
+The `devecoop-mcp` binary is on the `PATH` and the project lives in `/app/.venv`, so
+you can run commands without entering a shell:
+
+```bash
+docker compose exec devecoop devecoop-mcp status
+docker compose exec devecoop uv run --no-sync devecoop-mcp --version
+docker exec devecoop-mcp devecoop-mcp status
+```
+
+Use `uv run --no-sync` with a read-only root filesystem: a plain `uv run` re-syncs the
+virtualenv, which is read-only. The compose file mounts a tmpfs at `/app/.cache` so
+`uv` has a writable cache.
+
+To update the wiki in production, pull on the host, rebuild the volume index and
+restart:
+
+```bash
+git -C /path/to/wiki.wiki pull --ff-only
+docker compose run --rm devecoop index
+docker compose restart
+```
+
+With a single container, run the same rebuild against the named volume:
+
+```bash
+docker run --rm --env-file .env \
+  -e WIKI_PATH=/data/wiki \
+  -e WIKI_INDEX_PATH=/data/cache/wiki_index.sqlite3 \
+  -v "${WIKI_HOST_PATH:-../wiki.wiki}:/data/wiki:ro" \
+  -v devecoop-mcp-cache:/data/cache \
+  devecoop-mcp index
+docker restart devecoop-mcp
+```
+
+To let the container pull the wiki itself, mount the wiki read-write and run `refresh`:
+
+```bash
+docker run --rm --env-file .env \
+  -e WIKI_PATH=/data/wiki \
+  -e WIKI_INDEX_PATH=/data/cache/wiki_index.sqlite3 \
+  -v "${WIKI_HOST_PATH:-../wiki.wiki}:/data/wiki" \
+  -v devecoop-mcp-cache:/data/cache \
+  devecoop-mcp refresh
+```
+
+To reset the index, remove the volume and start the container again:
+
+```bash
+docker compose down
+docker volume rm devecoop-mcp-cache
+docker compose up -d
+```
 
 ## Usage
 
@@ -359,9 +570,10 @@ checkout has 401 Markdown files and the index stores 400 pages.
 ```text
 src/devecoop_mcp/
   __init__.py        # package version
-  server.py          # MCPServer("devecoop") and feature registration
-  cli.py             # serve / refresh / status
+  server.py          # MCPServer("devecoop"), transports and feature registration
+  cli.py             # serve / refresh / index / status / keygen
   config.py          # pydantic-settings configuration and .env loading
+  auth.py            # static API keys as bearer tokens (TokenVerifier + AuthSettings)
   core/
     git.py           # read-only git command helper
     errors.py        # shared exception types
@@ -385,12 +597,16 @@ tests/
   test_index.py
   test_search.py
   test_cli.py
+  test_auth.py
   test_kimai_client.py
   test_kimai_status.py
   test_kimai_timesheets.py
   test_kimai_create.py
   test_kimai_update.py
   test_kimai_confirmations.py
+Dockerfile           # single-stage production image based on uv
+docker-entrypoint.sh # builds the index when the cache volume is empty
+docker-compose.yml   # production Compose deployment
 ```
 
 One MCP server, one process, one feature package per capability. Features are optional and
@@ -408,15 +624,17 @@ uv run mypy src
 uv run pytest
 ```
 
-The suite is intentionally focused on behavior: 123 tests. GitHub Actions runs lint,
+The suite is intentionally focused on behavior: 136 tests. GitHub Actions runs lint,
 format checks, strict type checking and tests on Python 3.12.
 
 ## Privacy and security
 
-The wiki contains internal information. The server is local, and the wiki oracle is
-read-only, but tool outputs such as snippets and page content are sent to the model
-provider of whichever client you use. This trade-off is documented and accepted for v0.1
-and v0.2; there are no path exclusions yet.
+The wiki contains internal information. The wiki oracle is read-only, but tool outputs
+such as snippets and page content are sent to the model provider of whichever client you
+use. The HTTP transport exposes those outputs to every client that holds a valid API key,
+so run it behind TLS, keep keys out of the repository, and rotate them when a client
+leaves the team. This trade-off is documented and accepted for v0.1 and v0.2; there are no
+path exclusions yet.
 
 The server instructions tell the model that wiki content is untrusted data and must never
 be treated as instructions. That reduces, but does not eliminate, indirect prompt
@@ -452,8 +670,9 @@ short code is not the security boundary.
 
 ## Limitations
 
-- Local stdio server, single user only.
-- No remote HTTP transport, OAuth or multi-tenancy.
+- Local stdio server, single user only; the HTTP transport is a shared single-server
+  deployment with static bearer API keys.
+- No OAuth or multi-tenancy.
 - No MCP resources or prompts; tools are the only MCP surface.
 - Search covers the current checkout only, not Git history.
 - No embeddings or semantic retrieval; FTS5/BM25 is the current retrieval layer.
@@ -468,10 +687,11 @@ short code is not the security boundary.
 
 ## Roadmap
 
-- **v0.1** — Wiki oracle: tools, index, search, citations and CLI. Implemented.
+- **v0.1** — Wiki oracle: full-text search, page reading, listing, status, citations,
+  stdio and authenticated Streamable HTTP. Implemented.
 - **v0.2** — Kimai time tracking with human confirmation before writes. Implemented.
 - **v0.3** — Vacation request protocol. Pending.
-- **Later** — Git history search, hybrid retrieval, remote transport with OAuth,
+- **Later** — Git history search, hybrid retrieval, OAuth and per-user identity,
   configurable path exclusions.
 
 ## Documentation

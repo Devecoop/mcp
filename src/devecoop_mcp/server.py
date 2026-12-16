@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import sys
+from typing import Literal
 
+from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 
 from devecoop_mcp import __version__
+from devecoop_mcp.auth import build_auth
 from devecoop_mcp.config import Settings
 from devecoop_mcp.core.errors import ConfigurationError
 from devecoop_mcp.core.logging import configure_logging
@@ -14,6 +18,7 @@ from devecoop_mcp.kimai import register_kimai
 from devecoop_mcp.wiki import register_wiki
 
 SERVER_NAME = "devecoop"
+Transport = Literal["stdio", "http"]
 
 WIKI_INSTRUCTIONS = (
     "Devecoop knowledge server. Use the wiki tools to search and read the "
@@ -65,12 +70,17 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     resolved = settings if settings is not None else Settings()
     kimai_config = resolved.kimai_config()
     wiki_enabled = resolved.wiki_path is not None
-    if not wiki_enabled and kimai_config is None:
+    if not wiki_enabled and kimai_config is None and not resolved.api_keys:
         raise ConfigurationError(
             "No feature is configured. Set WIKI_PATH for the wiki oracle, or "
             "set KIMAI_URL, KIMAI_API_USER, KIMAI_API_TOKEN and "
             "KIMAI_DEFAULT_USER for the Kimai integration."
         )
+
+    token_verifier: TokenVerifier | None = None
+    auth: AuthSettings | None = None
+    if resolved.api_keys:
+        token_verifier, auth = build_auth(resolved)
 
     server = MCPServer(
         SERVER_NAME,
@@ -79,6 +89,8 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             kimai_enabled=kimai_config is not None,
         ),
         version=__version__,
+        token_verifier=token_verifier,
+        auth=auth,
     )
     if wiki_enabled:
         register_wiki(server, resolved)
@@ -87,21 +99,34 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     return server
 
 
-def run_server(settings: Settings | None = None) -> None:
-    """Validate configuration and run the server over stdio.
+def run_server(settings: Settings | None = None, transport: Transport = "stdio") -> None:
+    """Validate configuration and run the server.
 
     Args:
         settings: Optional pre-built settings, mainly for tests. When omitted,
             settings are loaded from the environment and ``.env``.
+        transport: ``"stdio"`` for a local single-user server or ``"http"`` for
+            the Streamable HTTP transport with bearer API keys.
 
     Raises:
-        ConfigurationError: If no feature is configured, or if the Kimai
-            configuration is incomplete.
+        ConfigurationError: If no feature is configured, if the Kimai
+            configuration is incomplete, or if the HTTP transport has no API keys.
         ValueError: If the configured log level is invalid.
     """
     resolved = settings if settings is not None else Settings()
     server = create_server(resolved)
     configure_logging(resolved.log_level)
+
+    if transport == "http":
+        resolved.require_api_keys()
+        server.run(
+            transport="streamable-http",
+            host=resolved.http_host,
+            port=resolved.http_port,
+            streamable_http_path=resolved.http_path,
+        )
+        return
+
     server.run(transport="stdio")
 
 
