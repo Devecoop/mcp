@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "devecoop-mcp"
-version = "0.1.0"
-description = "Local MCP server that answers questions from the Devecoop GitLab wiki with verifiable citations."
+version = "0.2.0"
+description = "Local MCP server for the Devecoop GitLab wiki oracle and Kimai time tracking."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 authors = [{ name = "Devecoop" }]
-keywords = ["mcp", "model-context-protocol", "wiki", "search", "sqlite"]
+keywords = ["mcp", "model-context-protocol", "wiki", "search", "sqlite", "kimai", "time-tracking"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
